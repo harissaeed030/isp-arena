@@ -1,0 +1,187 @@
+import React, { useEffect, useState } from 'react';
+import { ShieldCheck, Database, Download, RotateCcw, Trash2, KeyRound, Laptop } from 'lucide-react';
+import { api, fmtDateTime } from '../lib/api';
+import { Badge, Card, Field, Input, Modal, Spinner, StatCard, SectionTitle } from '../components/ui';
+import { useAuth } from '../context/AuthContext';
+import { hasPerm } from '../lib/perms';
+
+export default function Security() {
+  const { user } = useAuth();
+  const [status, setStatus] = useState(null);
+  const [sessions, setSessions] = useState([]);
+  const [backups, setBackups] = useState([]);
+  const [integrity, setIntegrity] = useState(null);
+  const [err, setErr] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [resetModal, setResetModal] = useState(false);
+  const [resetForm, setResetForm] = useState({ email: '' });
+  const [resetResult, setResetResult] = useState(null);
+  const [pwModal, setPwModal] = useState(false);
+  const [pw, setPw] = useState({ currentPassword: '', newPassword: '' });
+
+  const canManage = hasPerm(user, 'backups.manage');
+  const canViewSecurity = hasPerm(user, 'security.view');
+
+  const load = () => {
+    api.get('/security/status').then(setStatus).catch((e) => setErr(e.message));
+    api.get('/security/sessions').then(setSessions).catch(() => {});
+    api.get('/backups').then(setBackups).catch(() => {});
+    api.get('/backups/integrity').then(setIntegrity).catch(() => {});
+  };
+  useEffect(() => { load(); }, []);
+
+  const createBackup = async () => {
+    setBusy(true); setErr(''); setMsg('');
+    try { const b = await api.post('/backups', { note: 'manual backup from UI' }); setMsg(`Backup created: ${b.id}`); load(); }
+    catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const verify = async (b) => {
+    try { const v = await api.post(`/backups/${b.id}/verify`, {}); setMsg(`Verified ${v.id}: ${v.customers} customers, ${v.invoices} invoices, checksum OK.`); }
+    catch (e) { setErr(e.message); }
+  };
+  const restore = async (b) => {
+    if (!confirm(`Restore backup ${b.id}? A safety snapshot is taken first, then current data is replaced.`)) return;
+    try { const r = await api.post(`/backups/${b.id}/restore`, {}); setMsg(`Restored ${r.restoredFrom}. Safety snapshot: ${r.safetyBackup}.`); load(); }
+    catch (e) { setErr(e.message); }
+  };
+  const remove = async (b) => {
+    if (!confirm(`Delete backup ${b.id}?`)) return;
+    try { await api.del(`/backups/${b.id}`); load(); } catch (e) { setErr(e.message); }
+  };
+  const logoutAll = async () => {
+    await api.post('/auth/logout-all', {});
+    localStorage.removeItem('isp_arena_token');
+    window.location.href = '/login';
+  };
+  const forgot = async () => {
+    try {
+      const r = await api.post('/auth/forgot-password', resetForm);
+      setResetResult(r);
+    } catch (e) { setErr(e.message); }
+  };
+  const changePw = async () => {
+    try { await api.post('/auth/change-password', pw); setPwModal(false); setPw({ currentPassword: '', newPassword: '' }); setMsg('Password changed.'); }
+    catch (e) { setErr(e.message); }
+  };
+
+  if (!canViewSecurity) return <Card className="p-6 text-sm text-rose-700">You do not have permission to view security settings.</Card>;
+  if (!status) return <Spinner />;
+
+  return (
+    <div className="space-y-5 fade-in">
+      <SectionTitle title="Security & Backups" subtitle="Session control, password resets, backup/restore and integrity verification." />
+
+      {err && <Card className="p-4 text-sm text-rose-700 dark:text-rose-300">{err}</Card>}
+      {msg && <Card className="p-4 text-sm text-emerald-700 dark:text-emerald-300">{msg}</Card>}
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="JWT secret" value={status.jwtSecretConfigured ? 'configured' : 'dev fallback'} sub={status.productionMode ? 'production mode' : 'development mode'} icon={KeyRound} tone={status.jwtSecretConfigured ? 'emerald' : 'amber'} />
+        <StatCard label="Active staff" value={status.activeUsers} sub={`${status.usersWithWeakFlag} pending session upgrade`} icon={ShieldCheck} tone="brand" />
+        <StatCard label="Audit entries" value={status.auditEntries} sub="Mutations recorded" icon={Database} tone="violet" />
+        <StatCard label="Backups" value={status.backups} sub={status.sqlite ? 'SQLite core active' : 'SQLite unavailable'} icon={Download} tone="sky" />
+      </div>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2"><ShieldCheck size={16} className="text-brand-600" /><h3 className="font-bold">Security posture</h3></div>
+          <ul className="space-y-2 text-sm">
+            <li className="flex justify-between"><span className="text-slate-500">Login rate limit</span><span className="font-semibold">{status.loginRateLimit}</span></li>
+            <li className="flex justify-between"><span className="text-slate-500">API rate limit</span><span className="font-semibold">{status.apiRateLimit}</span></li>
+            <li className="flex justify-between"><span className="text-slate-500">Password hashing</span><span className="font-semibold">bcrypt (10 rounds)</span></li>
+            <li className="flex justify-between"><span className="text-slate-500">Session revocation</span><span className="font-semibold">token versioning</span></li>
+            <li className="flex justify-between"><span className="text-slate-500">Tenant isolation</span><span className="font-semibold text-emerald-600">enforced</span></li>
+          </ul>
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button className="btn-ghost btn-sm" onClick={() => setPwModal(true)}><KeyRound size={13} /> Change password</button>
+            <button className="btn-ghost btn-sm" onClick={() => setResetModal(true)}>Trigger reset email</button>
+            <button className="btn-danger btn-sm" onClick={logoutAll}>Revoke all sessions</button>
+          </div>
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2"><Laptop size={16} className="text-brand-600" /><h3 className="font-bold">Recent sessions</h3></div>
+          <div className="max-h-56 overflow-y-auto">
+            <table className="w-full">
+              <thead className="bg-slate-50"><tr><th className="th">User</th><th className="th">IP</th><th className="th">Started</th></tr></thead>
+              <tbody>
+                {sessions.slice(0, 20).map((s) => (
+                  <tr key={s.id} className="row">
+                    <td className="td text-sm">{s.user}</td>
+                    <td className="td font-mono text-xs">{s.ip}</td>
+                    <td className="td text-xs text-slate-500">{fmtDateTime(s.created_at)}</td>
+                  </tr>
+                ))}
+                {sessions.length === 0 && <tr><td className="td text-center text-sm text-slate-500" colSpan={3}>No sessions recorded yet.</td></tr>}
+              </tbody>
+            </table>
+          </div>
+        </Card>
+      </div>
+
+      <Card className="overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-4">
+          <div>
+            <h3 className="font-bold">Backups</h3>
+            <p className="text-xs text-slate-500">Full snapshots (JSON store + relational core) with SHA-256 verification.</p>
+          </div>
+          {canManage && <button className="btn-primary btn-sm" onClick={createBackup} disabled={busy}><Download size={14} /> {busy ? 'Creating…' : 'Create backup'}</button>}
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full">
+            <thead className="bg-slate-50"><tr><th className="th">Backup</th><th className="th">Created</th><th className="th">By</th><th className="th">Size</th><th className="th">Checksum</th><th className="th text-right">Actions</th></tr></thead>
+            <tbody>
+              {backups.map((b) => (
+                <tr key={b.id} className="row">
+                  <td className="td font-mono text-xs">{b.id}</td>
+                  <td className="td text-xs">{fmtDateTime(b.createdAt)}</td>
+                  <td className="td text-xs">{b.createdBy}</td>
+                  <td className="td text-xs">{Math.round((b.size || 0) / 1024)} KB</td>
+                  <td className="td font-mono text-[10px] text-slate-400">{(b.checksum || '').slice(0, 16)}…</td>
+                  <td className="td">
+                    <div className="flex justify-end gap-1">
+                      <button className="btn-ghost btn-sm" onClick={() => verify(b)}>Verify</button>
+                      {canManage && <button className="btn-ghost btn-sm" onClick={() => restore(b)}><RotateCcw size={12} /> Restore</button>}
+                      {canManage && <button className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50" onClick={() => remove(b)}><Trash2 size={14} /></button>}
+                    </div>
+                  </td>
+                </tr>
+              ))}
+              {backups.length === 0 && <tr><td className="td text-center text-sm text-slate-500" colSpan={6}>No backups yet — create the first snapshot.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+        {integrity && (
+          <div className={`border-t px-5 py-3 text-xs ${integrity.ok ? 'border-slate-100 bg-emerald-50 text-emerald-800 dark:border-slate-800 dark:bg-emerald-900/20 dark:text-emerald-200' : 'border-slate-100 bg-rose-50 text-rose-800 dark:bg-rose-900/20'}`}>
+            Integrity check: {integrity.ok ? 'passed' : `${integrity.issues.length} issue(s) — ${integrity.issues.slice(0, 3).join('; ')}`}
+            {integrity.sqlite?.integrity && <span className="ml-2">· SQLite: {integrity.sqlite.integrity}</span>}
+          </div>
+        )}
+      </Card>
+
+      <Modal open={pwModal} onClose={() => setPwModal(false)} title="Change password"
+        footer={<><button className="btn-ghost" onClick={() => setPwModal(false)}>Cancel</button><button className="btn-primary" onClick={changePw}>Update password</button></>}>
+        <div className="space-y-3">
+          <Field label="Current password"><Input type="password" value={pw.currentPassword} onChange={(e) => setPw({ ...pw, currentPassword: e.target.value })} /></Field>
+          <Field label="New password" hint="Minimum 6 characters"><Input type="password" value={pw.newPassword} onChange={(e) => setPw({ ...pw, newPassword: e.target.value })} /></Field>
+        </div>
+      </Modal>
+
+      <Modal open={resetModal} onClose={() => { setResetModal(false); setResetResult(null); }} title="Password reset"
+        footer={<><button className="btn-ghost" onClick={() => setResetModal(false)}>Close</button><button className="btn-primary" onClick={forgot}>Send reset link</button></>}>
+        <div className="space-y-3">
+          <Field label="Account email"><Input value={resetForm.email} onChange={(e) => setResetForm({ email: e.target.value })} placeholder="user@company.com" /></Field>
+          <p className="text-xs text-slate-500">Responses never reveal whether an account exists. Reset tokens are single-use and expire in 30 minutes.</p>
+          {resetResult && (
+            <div className="rounded-lg bg-slate-50 p-3 text-xs dark:bg-slate-950">
+              <p>{resetResult.message}</p>
+              {resetResult.devToken && (
+                <p className="mt-2 break-all font-mono text-[10px] text-amber-700 dark:text-amber-300">DEV TOKEN: {resetResult.devToken}</p>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
+    </div>
+  );
+}

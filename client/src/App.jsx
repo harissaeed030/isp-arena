@@ -23,6 +23,10 @@ import Finance from './pages/Finance';
 import AuditLog from './pages/AuditLog';
 import Profile from './pages/Profile';
 import InvoicePrint from './pages/InvoicePrint';
+import Tenants from './pages/Tenants';
+import Ipam from './pages/Ipam';
+import Integrations from './pages/Integrations';
+import Security from './pages/Security';
 
 function Protected({ children, roles }) {
   const { user, loading } = useAuth();
@@ -66,6 +70,10 @@ export default function App() {
         <Route path="/finance" element={<Protected roles={['admin', 'manager']}><Finance /></Protected>} />
         <Route path="/audit" element={<Protected roles={['admin', 'manager']}><AuditLog /></Protected>} />
         <Route path="/profile" element={<Profile />} />
+        <Route path="/tenants" element={<Tenants />} />
+        <Route path="/ipam" element={<Ipam />} />
+        <Route path="/integrations" element={<Integrations />} />
+        <Route path="/security" element={<Security />} />
       </Route>
       <Route path="*" element={<Navigate to={user ? (user.role === 'customer' ? '/portal' : '/') : '/login'} replace />} />
     </Routes>

@@ -34,7 +34,10 @@ function readDB() {
   }
   try {
     const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
-    if (ensureShape(db)) writeDB(db);
+    let changed = ensureShape(db);
+    const { migrateJSON } = require('./tenancy');
+    if (migrateJSON(db)) changed = true;
+    if (changed) writeDB(db);
     return db;
   } catch {
     const { buildSeed } = require('./seed');

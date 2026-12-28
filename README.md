@@ -74,8 +74,21 @@ Built with **React + Vite + Tailwind CSS** on the front, **Node.js + Express (JW
 - **Dunning**: send SMS reminders to every overdue invoice in one click
 - Reminder history with message bodies
 
+### Enterprise platform
+- **Multi-tenancy** — isolated tenants and branches with server-enforced data scoping
+- **Granular permissions** — 19 permission domains across 6 roles, with per-user grant/deny overrides
+- **IP address management** — CIDR pools, VLANs, conflict-safe allocation (unique-index protected), release and utilization
+- **RouterOS integration** — real MikroTik binary API client (connect, authenticate, PPPoE secrets, active sessions) with honest failure reporting
+- **RADIUS** — provisions FreeRADIUS-compatible `radcheck`/`radreply`/`radacct`; accounts authenticate for real
+- **Relational core** — SQLite schema with migrations, foreign keys, indexes and transactions
+- **Backups & recovery** — checksummed full snapshots, verified restores, automatic pre-restore safety snapshot, integrity checks
+- **Password reset** — hashed single-use tokens, 30-minute expiry, no user enumeration
+- **Session control** — token-version revocation ("revoke all sessions"), session history
+- **Dark / light theme** and role-specific dashboards (support queue, technician jobs)
+- **Operator CLI** — `status`, `migrate`, `backup`, `verify`, `restore`, `integrity`
+
 ### Platform
-- **JWT authentication** with 5 roles: `admin`, `manager`, `support`, `technician`, `customer`
+- **JWT authentication** with 6 roles: `super_admin`, `admin`, `manager`, `support`, `technician`, `customer`
 - Role-based route and API authorization
 - Staff management (create users, change roles, enable/disable)
 - In-app notifications with unread badge
@@ -116,6 +129,7 @@ npm start         # Express serves the API *and* the built client on :4000
 
 | Role | Email | Password |
 |------|-------|----------|
+| Super admin | `super@isparena.com` | `super123` |
 | Admin | `admin@isparena.com` | `admin123` |
 | Manager | `manager@isparena.com` | `manager123` |
 | Support | `support@isparena.com` | `support123` |
@@ -132,7 +146,13 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (18 tests) against the real Express app on an ephemeral port. Covers health, auth rejection, token enforcement, dashboard KPIs, role-based access control, the customer portal, invoice payments, inventory stats & assignment, lead conversion, expense → P&L propagation, bulk action permissions, audit trail capture, global search, invoice print payloads, profile/password validation and the rate limiter.
+Uses Node's built-in test runner (31 tests) against the real Express app on an ephemeral port. Covers health, auth rejection, token enforcement, dashboard KPIs, role-based access control, the customer portal, invoice payments, inventory stats & assignment, lead conversion, expense → P&L propagation, bulk action permissions, audit trail capture, global search, invoice print payloads, profile/password validation and the rate limiter.
+
+Enterprise coverage: super-admin permissions, **tenant isolation**, permission gating on
+integrations/backups/security, password-reset lifecycle (single use + session revocation),
+`logout-all` revocation, migration idempotency, IPAM conflicts/exhaustion/range validation,
+RADIUS attribute provisioning, backup create/verify/integrity, RouterOS protocol codec
+round-trips and honest connection failures.
 
 ---
 
@@ -147,7 +167,15 @@ isp-arena/
 │   ├── middleware/auth.js# JWT sign/verify + requireRole
 │   ├── db.js             # JSON persistence helpers
 │   ├── seed.js           # Demo data generator
-│   ├── api.test.js       # API test suite
+│   ├── api.test.js       # API test suite (31 tests)
+│   ├── routes-enterprise.js # tenancy, IPAM, integrations, backups
+│   ├── tenancy.js        # roles, permissions, tenancy migration
+│   ├── bootstrap.js      # SQLite migrations + demo seeding
+│   ├── backup.js         # snapshot / verify / restore / integrity
+│   ├── cli.js            # operator CLI
+│   ├── db/sqlite.js      # relational core + migration runner
+│   ├── db/migrations/    # versioned SQL schema
+│   ├── integrations/     # mikrotik.js (RouterOS API), radius.js
 │   └── data/db.json      # Created on first run (git-ignored)
 ├── client/
 │   └── src/
@@ -219,6 +247,47 @@ Copy `.env.example` to `.env` and supply a strong `JWT_SECRET` before deploying.
 - [ ] Multi-tenant (per-branch) support
 
 ---
+
+## 🖥️ Operator CLI
+
+```bash
+node server/cli.js status      # schema, tables, row counts
+node server/cli.js migrate     # apply pending SQLite migrations
+node server/cli.js backup      # full snapshot (JSON + SQLite)
+node server/cli.js backups     # list snapshots
+node server/cli.js verify <id> # checksum + content verification
+node server/cli.js restore <id># restore (takes a safety snapshot first)
+node server/cli.js integrity   # referential + SQLite integrity check
+```
+
+## 📚 Documentation
+
+| Guide | Contents |
+|---|---|
+| [Installation](docs/INSTALLATION.md) | requirements, setup, first run |
+| [Development](docs/DEVELOPMENT.md) | architecture, adding modules, permissions |
+| [Production](docs/PRODUCTION.md) | env vars, systemd, nginx, monitoring, upgrades |
+| [Database](docs/DATABASE.md) | schema, migrations, transactions, Postgres roadmap |
+| [API](docs/API.md) | every endpoint, permissions, examples |
+| [MikroTik](docs/MIKROTIK.md) | router prep, config, protocol notes |
+| [RADIUS](docs/RADIUS.md) | FreeRADIUS setup, provisioning, verification |
+| [OLT/GPON](docs/OLT.md) | **status: blocked on hardware** + adapter contract |
+| [Backup & Recovery](docs/BACKUP_RESTORE.md) | snapshots, drills, off-site copies |
+| [Admin Manual](docs/ADMIN_MANUAL.md) | day-to-day operations |
+| [Security](docs/SECURITY.md) | auth model, isolation, known limitations |
+| [Troubleshooting](docs/TROUBLESHOOTING.md) | symptom → cause → fix |
+
+## ⚠️ Integration status
+
+| Integration | Status |
+|---|---|
+| MikroTik RouterOS API | **implemented** (real protocol) — requires a reachable router + credentials |
+| FreeRADIUS | **implemented** — tables provisioned; point `rlm_sql_sqlite` at the app DB |
+| SMTP / SMS / WhatsApp | config surface only — credentials not provided |
+| Payment gateways | internal ledger + portal payments; no gateway credentials supplied |
+| OLT / ONU / GPON | **not implemented** — no hardware/vendor access (see docs/OLT.md) |
+
+Nothing above is simulated: unconfigured integrations report that state instead of faking success.
 
 ## 📄 License
 

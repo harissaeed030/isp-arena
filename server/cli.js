@@ -1,0 +1,58 @@
+#!/usr/bin/env node
+/**
+ * ISP Arena operator CLI.
+ *   node server/cli.js status
+ *   node server/cli.js migrate
+ *   node server/cli.js backup [note]
+ *   node server/cli.js backups
+ *   node server/cli.js verify <backup-id>
+ *   node server/cli.js restore <backup-id>
+ *   node server/cli.js integrity
+ */
+const sqlite = require('./db/sqlite');
+const backup = require('./backup');
+const { bootstrap } = require('./bootstrap');
+
+const [cmd, arg] = process.argv.slice(2);
+
+function print(obj) { console.log(JSON.stringify(obj, null, 2)); }
+
+switch (cmd) {
+  case 'migrate':
+    print({ applied: sqlite.migrate() });
+    break;
+  case 'status':
+    bootstrap();
+    print(sqlite.schemaStatus());
+    break;
+  case 'backup': {
+    bootstrap();
+    print(backup.createBackup({ createdBy: 'cli', note: arg || '' }));
+    break;
+  }
+  case 'backups':
+    print(backup.listBackups());
+    break;
+  case 'verify':
+    if (!arg) { console.error('usage: cli.js verify <backup-id>'); process.exit(1); }
+    print(backup.verifyBackup({ id: arg }));
+    break;
+  case 'restore':
+    if (!arg) { console.error('usage: cli.js restore <backup-id>'); process.exit(1); }
+    print(backup.restoreBackup({ id: arg }, { restoredBy: 'cli' }));
+    break;
+  case 'integrity':
+    print(backup.integrityCheck());
+    break;
+  default:
+    console.log(`ISP Arena CLI
+
+  status              show schema + row counts
+  migrate             apply pending SQLite migrations
+  backup [note]       create a full backup (JSON + SQLite)
+  backups             list backups
+  verify <id>         verify checksum and contents
+  restore <id>        restore (takes a safety snapshot first)
+  integrity           referential integrity check
+`);
+}

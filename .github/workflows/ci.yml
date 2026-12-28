@@ -22,8 +22,14 @@ jobs:
       - name: Install client dependencies
         run: npm --prefix client ci --no-audit --no-fund || npm --prefix client install --no-audit --no-fund
 
+      - name: Apply database migrations
+        run: npm run migrate
+
       - name: Run API tests
         run: npm test
+
+      - name: Check database integrity
+        run: node server/cli.js integrity
 
       - name: Build web client
         run: npm run build

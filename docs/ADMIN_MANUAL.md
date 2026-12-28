@@ -1,0 +1,97 @@
+# Administrator Manual
+
+## Getting around
+
+The sidebar is permission-driven: you only see modules your role (plus any per-user overrides)
+allows. Press **⌘K / Ctrl+K** anywhere for global search across customers, tickets, invoices and
+leads. The **sun/moon** button switches light/dark and is remembered per browser.
+
+## Roles
+
+| Role | Typical user | Can do |
+|---|---|---|
+| `super_admin` | platform owner | everything, plus create/delete tenants |
+| `admin` | ISP owner / CTO | all modules within the tenant, staff, settings, backups, restores |
+| `manager` | operations manager | customers, billing, finance, network, IPAM, inventory, leads, reports, audit |
+| `support` | call centre | customers, tickets, billing, leads, field jobs (read) |
+| `technician` | field engineer | jobs, tickets, network, inventory, IPAM (read only) |
+| `customer` | subscriber | own portal only |
+
+Super admins can scope any view to one tenant with the `?tenantId=` query parameter.
+
+## Daily workflows
+
+### Onboard a subscriber
+1. **Customers → New customer** (or convert a lead from **Sales Pipeline**).
+2. Choose a plan; a subscription, IP and usage record are created automatically.
+3. **IP Addresses → Manage IPs → Allocate** if they need a static address.
+4. **Integrations → FreeRADIUS → Provision user** for PPPoE credentials.
+5. Assign hardware from **Inventory** (stock decrements automatically).
+
+### Monthly billing
+1. **Billing → Generate invoices** → pick the month. Idempotent: existing invoices are skipped.
+2. Customers pay via the portal; or **Record payment** for cash/bank.
+3. **Remind overdue** sends reminders for every overdue invoice and logs them.
+4. Review **Reports** for collections, ARPU, churn.
+
+### Suspend a defaulter
+1. **Customers** → set status to `suspended` (this also suspends the subscription).
+2. Revoke network access: **Integrations → FreeRADIUS** disable the user (writes
+   `Auth-Type := Reject`), and optionally disable the MikroTik secret.
+3. Reactivate the same way once paid. Partial payments are allowed; status returns to `paid`
+   only when the balance is cleared.
+
+### Field work
+**Field Jobs → Schedule job** → assign technician, type, priority, date. Technicians advance
+`in_progress → completed` from their dashboard.
+
+### Support
+Tickets move `open → in_progress → resolved → closed`. Assign to staff, reply in the thread;
+customers see replies in the portal.
+
+## Tenancy and branches
+
+- **Tenants & Branches** (super admin) creates isolated organisations.
+- Every customer, user, invoice, ticket and job carries `tenantId`/`branchId`.
+- Non-super users are hard-scoped server-side; a tenant manager querying `/api/customers`
+  receives only their own rows (covered by an automated isolation test).
+- A tenant cannot be deleted while it still owns customers or users.
+
+## Staff management
+
+**Staff & Roles** (admin): create users, switch roles, enable/disable. Passwords are bcrypt
+hashed; changing a role takes effect on the next login. Use **revoke all sessions** after
+removing someone's access.
+
+## Security operations
+
+**Security & Backups** shows the live posture, recent sessions, backups and integrity status.
+
+- **Change password** — self-service, requires the current password.
+- **Trigger reset email** — returns a single-use token valid 30 minutes; the response never
+  reveals whether an account exists. With SMTP unconfigured (and not production) a dev token
+  is returned for testing.
+- **Revoke all sessions** — bumps the token version; every issued JWT becomes invalid immediately.
+- **Backups** — create, verify, restore (restore always takes a safety snapshot first).
+
+## Reports
+
+**Reports** covers MRR, ARPU, churn, revenue by month/plan/city, payment methods, ticket load,
+P&L (revenue vs expenses vs profit), sales pipeline and inventory value. **Export CSV** downloads
+the same dataset for spreadsheets.
+
+## Audit trail
+
+Every state-changing request is recorded with user, role, action, endpoint, status and IP.
+Filter by role or search by user/action under **Audit Trail**. Retained up to 1000 entries.
+
+## Housekeeping
+
+| Task | Frequency |
+|---|---|
+| Verify latest backup | weekly |
+| Restore drill on staging | quarterly |
+| Rotate demo passwords / remove demo users | before go-live |
+| Review audit trail for anomalies | monthly |
+| Check low-stock alerts | weekly |
+| Reconcile overdue invoices | monthly |

@@ -285,3 +285,265 @@ test('rate limiter blocks excessive requests', async () => {
   for (let i = 0; i < 5; i++) codes.push(await run());
   assert.deepEqual(codes, [200, 200, 200, 429, 429]);
 });
+
+// ---------- enterprise: tenancy, permissions, security, IPAM, RADIUS, backups ----------
+
+test('super admin receives full permissions and tenant info', async () => {
+  const { body } = await login('super@isparena.com', 'super123');
+  assert.equal(body.user.role, 'super_admin');
+  assert.ok(body.user.permissions.length > 20);
+  const me = await (await fetch(`${base}/api/auth/me`, { headers: { Authorization: `Bearer ${body.token}` } })).json();
+  assert.equal(me.user.tenant.id, 'tnt_default');
+  assert.ok(me.user.branch);
+});
+
+test('tenant isolation: a tenant user cannot see another tenant\'s customers', async () => {
+  const superAuth = await tokenFor('super@isparena.com', 'super123');
+  const slug = `qa-${Date.now().toString(36)}`;
+
+  const tenantRes = await fetch(`${base}/api/tenants`, {
+    method: 'POST', headers: superAuth, body: JSON.stringify({ name: 'QA Tenant', slug }),
+  });
+  assert.equal(tenantRes.status, 201);
+  const tenant = await tenantRes.json();
+
+  const email = `${slug}@isparena.com`;
+  const userRes = await fetch(`${base}/api/users`, {
+    method: 'POST', headers: superAuth,
+    body: JSON.stringify({ name: 'QA Manager', email, password: 'qa123456', role: 'manager', tenantId: tenant.id }),
+  });
+  assert.equal(userRes.status, 201);
+
+  const { body: loginBody } = await login(email, 'qa123456');
+  const auth = { Authorization: `Bearer ${loginBody.token}`, 'Content-Type': 'application/json' };
+  assert.equal(loginBody.user.tenantId, tenant.id);
+
+  const customers = await (await fetch(`${base}/api/customers?limit=100`, { headers: auth })).json();
+  assert.equal(customers.total, 0, 'tenant must not see the default tenant customers');
+
+  const invoices = await (await fetch(`${base}/api/invoices?limit=100`, { headers: auth })).json();
+  assert.equal(invoices.total, 0);
+
+  // this tenant cannot create another tenant (no tenants.manage)
+  const forbidden = await fetch(`${base}/api/tenants`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ name: 'Nope', slug: 'nope-x' }),
+  });
+  assert.equal(forbidden.status, 403);
+});
+
+test('granular permissions gate integration and security endpoints', async () => {
+  const support = await tokenFor('support@isparena.com', 'support123');
+  assert.equal((await fetch(`${base}/api/integrations`, { headers: support })).status, 403);
+  assert.equal((await fetch(`${base}/api/backups`, { headers: support })).status, 403);
+  assert.equal((await fetch(`${base}/api/security/status`, { headers: support })).status, 403);
+
+  const tech = await tokenFor('tech@isparena.com', 'tech123');
+  assert.equal((await fetch(`${base}/api/tenants`, { headers: tech })).status, 403);
+  assert.equal((await fetch(`${base}/api/radius/users`, { headers: tech })).status, 403);
+  // technician has ipam.view
+  assert.equal((await fetch(`${base}/api/ipam/stats`, { headers: tech })).status, 200);
+});
+
+test('password reset flow issues a single-use token and revokes sessions', async () => {
+  const started = await fetch(`${base}/api/auth/forgot-password`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'support@isparena.com' }),
+  });
+  assert.equal(started.status, 200);
+  const { devToken } = await started.json();
+  assert.ok(devToken, 'dev token expected when SMTP is not configured');
+
+  // unknown email must not leak existence
+  const unknown = await fetch(`${base}/api/auth/forgot-password`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'nobody@example.com' }),
+  });
+  assert.equal(unknown.status, 200);
+  assert.equal((await unknown.json()).devToken, undefined);
+
+  const reset = await fetch(`${base}/api/auth/reset-password`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: devToken, newPassword: 'NewSupport123' }),
+  });
+  assert.equal(reset.status, 200);
+
+  // old password no longer works, new one does
+  assert.equal((await login('support@isparena.com', 'support123')).status, 401);
+  assert.equal((await login('support@isparena.com', 'NewSupport123')).status, 200);
+
+  // token is single use
+  const reuse = await fetch(`${base}/api/auth/reset-password`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: devToken, newPassword: 'Again12345' }),
+  });
+  assert.equal(reuse.status, 400);
+
+  // restore the demo password for other tests / demo logins
+  await fetch(`${base}/api/auth/forgot-password`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: 'support@isparena.com' }) })
+    .then((r) => r.json())
+    .then((r) => fetch(`${base}/api/auth/reset-password`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: r.devToken, newPassword: 'support123' }),
+    }));
+  assert.equal((await login('support@isparena.com', 'support123')).status, 200);
+});
+
+test('logout-all bumps token version and invalidates existing tokens', async () => {
+  const { body } = await login('tech2@isparena.com', 'tech123');
+  const auth = { Authorization: `Bearer ${body.token}`, 'Content-Type': 'application/json' };
+  assert.equal((await fetch(`${base}/api/auth/me`, { headers: auth })).status, 200);
+
+  const revoked = await fetch(`${base}/api/auth/logout-all`, { method: 'POST', headers: auth });
+  assert.equal(revoked.status, 200);
+
+  assert.equal((await fetch(`${base}/api/auth/me`, { headers: auth })).status, 401);
+  // fresh login works again
+  assert.equal((await login('tech2@isparena.com', 'tech123')).status, 200);
+});
+
+test('migrations are idempotent', () => {
+  const sqlite = require('./db/sqlite');
+  const second = sqlite.migrate({ silent: true });
+  assert.deepEqual(second, []);
+  const status = sqlite.schemaStatus();
+  assert.ok(status.tables.includes('tenants'));
+  assert.ok(status.tables.includes('radcheck'));
+  assert.ok(status.tables.includes('ip_allocations'));
+});
+
+test('IPAM: pool lifecycle, allocation conflicts, release and stats', async () => {
+  const auth = await tokenFor('admin@isparena.com', 'admin123');
+  const cidr = `10.${Math.floor(Math.random() * 200) + 20}.0.0/29`;
+  const poolRes = await fetch(`${base}/api/ipam/pools`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ name: `QA Pool ${cidr}`, cidr }),
+  });
+  assert.equal(poolRes.status, 201);
+  const pool = await poolRes.json();
+  assert.equal(pool.capacity, 6);
+
+  const first = await fetch(`${base}/api/ipam/pools/${pool.id}/allocate`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ customerId: 'cus_0002' }),
+  });
+  assert.equal(first.status, 201);
+  const alloc = await first.json();
+  assert.ok(alloc.ip.startsWith('10.'));
+
+  // explicit duplicate must conflict
+  const dup = await fetch(`${base}/api/ipam/pools/${pool.id}/allocate`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ requestedIp: alloc.ip }),
+  });
+  assert.equal(dup.status, 409);
+
+  // second allocation for the same customer must conflict
+  const sameCustomer = await fetch(`${base}/api/ipam/pools/${pool.id}/allocate`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ customerId: 'cus_0002' }),
+  });
+  assert.equal(sameCustomer.status, 409);
+
+  // out-of-range request rejected
+  const outside = await fetch(`${base}/api/ipam/pools/${pool.id}/allocate`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ requestedIp: '192.168.99.99' }),
+  });
+  assert.equal(outside.status, 400);
+
+  // pool with active allocation cannot be deleted
+  assert.equal((await fetch(`${base}/api/ipam/pools/${pool.id}`, { method: 'DELETE', headers: auth })).status, 400);
+
+  assert.equal((await fetch(`${base}/api/ipam/allocations/${alloc.id}/release`, { method: 'POST', headers: auth })).status, 200);
+  assert.equal((await fetch(`${base}/api/ipam/pools/${pool.id}`, { method: 'DELETE', headers: auth })).status, 200);
+
+  const stats = await (await fetch(`${base}/api/ipam/stats`, { headers: auth })).json();
+  assert.ok(stats.pools >= 1);
+  assert.ok(stats.capacity > 0);
+});
+
+test('RADIUS provisioning writes FreeRADIUS-compatible attributes', async () => {
+  const auth = await tokenFor('admin@isparena.com', 'admin123');
+  const username = `qa.pppoe.${Date.now().toString(36)}`;
+
+  const created = await fetch(`${base}/api/radius/users`, {
+    method: 'POST', headers: auth,
+    body: JSON.stringify({ username, password: 'Radius@123', profile: 'Home-20M', rateLimit: '20M/10M', staticIp: '10.20.0.77' }),
+  });
+  assert.equal(created.status, 201);
+
+  const sqlite = require('./db/sqlite');
+  const check = sqlite.getDB().prepare('SELECT value FROM radcheck WHERE username = ?').get(username);
+  assert.equal(check.value, 'Radius@123');
+  const replies = sqlite.getDB().prepare('SELECT attribute FROM radreply WHERE username = ?').all(username).map((r) => r.attribute);
+  assert.ok(replies.includes('Mikrotik-Rate-Limit'));
+  assert.ok(replies.includes('Framed-IP-Address'));
+
+  const list = await (await fetch(`${base}/api/radius/users`, { headers: auth })).json();
+  assert.ok(list.users.some((u) => u.username === username));
+  assert.equal(list.users.find((u) => u.username === username).password_hash, undefined, 'hash must never be returned');
+
+  const disabled = await fetch(`${base}/api/radius/users/${username}/toggle`, {
+    method: 'POST', headers: auth, body: JSON.stringify({ enabled: false }),
+  });
+  assert.equal(disabled.status, 200);
+  const reject = sqlite.getDB().prepare('SELECT value FROM radcheck WHERE username = ? AND attribute = ?').get(username, 'Auth-Type');
+  assert.equal(reject.value, 'Reject');
+
+  assert.equal((await fetch(`${base}/api/radius/users/${username}`, { method: 'DELETE', headers: auth })).status, 200);
+  assert.equal(sqlite.getDB().prepare('SELECT COUNT(*) c FROM radcheck WHERE username = ?').get(username).c, 0);
+});
+
+test('backups: create, verify, integrity check', async () => {
+  const auth = await tokenFor('admin@isparena.com', 'admin123');
+  const created = await fetch(`${base}/api/backups`, { method: 'POST', headers: auth, body: JSON.stringify({ note: 'qa test backup' }) });
+  assert.equal(created.status, 201);
+  const backup = await created.json();
+  assert.ok(backup.id);
+  assert.ok(backup.size > 1000);
+
+  const list = await (await fetch(`${base}/api/backups`, { headers: auth })).json();
+  assert.ok(list.some((b) => b.id === backup.id));
+
+  const verified = await (await fetch(`${base}/api/backups/${backup.id}/verify`, { method: 'POST', headers: auth })).json();
+  assert.equal(verified.ok, true);
+  assert.ok(verified.customers >= 40);
+
+  const integrity = await (await fetch(`${base}/api/backups/integrity`, { headers: auth })).json();
+  assert.equal(integrity.sqlite.integrity, 'ok');
+  assert.equal(integrity.sqlite.foreignKeyViolations, 0);
+
+  assert.equal((await fetch(`${base}/api/backups/${backup.id}`, { method: 'DELETE', headers: auth })).status, 200);
+});
+
+test('RouterOS protocol codec round-trips words and lengths', () => {
+  const { encodeLength, decodeLength, encodeSentence, decodeWords } = require('./integrations/mikrotik');
+  for (const len of [0, 1, 127, 128, 16383, 16384, 2097151, 2097152, 268435456]) {
+    const enc = encodeLength(len);
+    const dec = decodeLength(enc);
+    assert.equal(dec.length, len, `length ${len} roundtrip`);
+    assert.equal(dec.bytes, enc.length);
+  }
+  const words = ['/ppp/secret/add', '=name=qa.user', '=password=p@ss=word', '=service=pppoe'];
+  const encoded = encodeSentence(words);
+  const { words: decoded } = decodeWords(encoded);
+  assert.deepEqual(decoded, [...words, null]);
+});
+
+test('MikroTik connection test fails honestly when the router is unreachable', async () => {
+  const { testConnection } = require('./integrations/mikrotik');
+  const result = await testConnection({ host: '127.0.0.1', port: 1, username: 'x', password: 'y', timeout: 800 });
+  assert.equal(result.ok, false);
+  assert.ok(['network', 'timeout'].includes(result.category), `unexpected category ${result.category}`);
+  assert.ok(typeof result.error === 'string' && result.error.length > 0);
+});
+
+test('MikroTik integration requires configuration before use', async () => {
+  const auth = await tokenFor('admin@isparena.com', 'admin123');
+  const integrations = await (await fetch(`${base}/api/integrations`, { headers: auth })).json();
+  assert.equal(typeof integrations.mikrotik.configured, 'boolean');
+  // secrets never leave the server in clear text
+  if (integrations.mikrotik.password) assert.match(integrations.mikrotik.password, /^•+$/);
+
+  const testRes = await fetch(`${base}/api/integrations/mikrotik/test`, { method: 'POST', headers: auth });
+  assert.ok([400, 502].includes(testRes.status));
+});
+
+test('platform stats expose tenants, branches and database status', async () => {
+  const auth = await tokenFor('super@isparena.com', 'super123');
+  const stats = await (await fetch(`${base}/api/platform/stats`, { headers: auth })).json();
+  assert.ok(stats.totals.tenants >= 2, 'QA tenant from the isolation test should exist');
+  assert.ok(stats.totals.branches >= 1);
+  assert.equal(stats.database.available, true);
+  assert.ok(stats.database.tables.includes('tenants'));
+});
