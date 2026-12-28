@@ -5,7 +5,7 @@ import {
   Tooltip, ResponsiveContainer, Legend,
 } from 'recharts';
 import {
-  Users, Wallet, ReceiptText, LifeBuoy, Activity, AlertTriangle, ServerCrash, TrendingUp, CircleDollarSign,
+  Users, Wallet, ReceiptText, LifeBuoy, Activity, AlertTriangle, ServerCrash, TrendingUp, Boxes, Target,
 } from 'lucide-react';
 import { api, money, num, fmtDate } from '../lib/api';
 import { Card, StatCard, Badge, Spinner, Progress, SectionTitle } from '../components/ui';
@@ -37,6 +37,13 @@ export default function Dashboard() {
         <StatCard label="Monthly recurring revenue" value={money(kpis.mrr)} sub={`${kpis.collectionRate}% of this month's bills collected`} icon={Wallet} tone="emerald" />
         <StatCard label="Outstanding / overdue" value={money(kpis.overdueAmount)} sub={`${kpis.overdueCount} overdue invoices`} icon={ReceiptText} tone="amber" />
         <StatCard label="Open tickets" value={num(kpis.openTickets)} sub={`${kpis.criticalTickets} critical`} icon={LifeBuoy} tone="rose" />
+      </div>
+
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        <StatCard label="Open leads" value={num(kpis.openLeads)} sub={`${money(kpis.pipelineValue)} pipeline`} icon={Target} tone="violet" />
+        <StatCard label="Net profit (month)" value={money(kpis.netProfit)} sub={`${money(kpis.monthExpenses)} expenses`} icon={TrendingUp} tone={kpis.netProfit >= 0 ? 'emerald' : 'rose'} />
+        <StatCard label="Low stock items" value={num(kpis.lowStock)} sub="At or below reorder level" icon={Boxes} tone="amber" />
+        <StatCard label="Collected this month" value={money(kpis.collected)} sub={`of ${money(kpis.billed)} billed`} icon={Wallet} tone="sky" />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-3">

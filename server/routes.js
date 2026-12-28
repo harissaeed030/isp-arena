@@ -2,6 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
 const { signToken, authRequired, requireRole } = require('./middleware/auth');
+const { loginLimiter } = require('./middleware/security');
 
 const router = express.Router();
 
@@ -23,7 +24,7 @@ function enrichCustomer(db, c) {
 }
 
 // ---------- auth ----------
-router.post('/auth/login', (req, res) => {
+router.post('/auth/login', loginLimiter, (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required.' });
   const db = readDB();
@@ -81,8 +82,14 @@ router.get('/dashboard', authRequired, (req, res) => {
   const recentTickets = [...db.tickets].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6).map((t) => ({ ...t, customer: db.customers.find((c) => c.id === t.customerId) }));
   const outages = nodes.filter((n) => n.status !== 'online');
 
+  const leads = db.leads || [];
+  const inventory = db.inventory || [];
+  const monthExpenses = (db.expenses || []).filter((e) => e.month === thisMonth).reduce((s, e) => s + e.amount, 0);
+  const pipelineValue = leads.filter((l) => !['won', 'lost'].includes(l.stage)).reduce((s, l) => s + (l.value || 0), 0);
+
   res.json({
-    kpis: { activeCustomers, totalCustomers, mrr, collected, billed, collectionRate: billed ? Math.round((collected / billed) * 100) : 0, overdueCount: overdue.length, overdueAmount, openTickets: openTickets.length, criticalTickets, avgUptime: Math.round(avgUptime * 100) / 100, totalCapacity, totalUsed, utilization: totalCapacity ? Math.round((totalUsed / totalCapacity) * 100) : 0 },
+    kpis: { activeCustomers, totalCustomers, mrr, collected, billed, collectionRate: billed ? Math.round((collected / billed) * 100) : 0, overdueCount: overdue.length, overdueAmount, openTickets: openTickets.length, criticalTickets, avgUptime: Math.round(avgUptime * 100) / 100, totalCapacity, totalUsed, utilization: totalCapacity ? Math.round((totalUsed / totalCapacity) * 100) : 0,
+      openLeads: leads.filter((l) => !['won', 'lost'].includes(l.stage)).length, pipelineValue, lowStock: inventory.filter((i) => i.inStock <= i.reorderLevel).length, monthExpenses, netProfit: collected - monthExpenses },
     revenueTrend, bandwidth, planDist, cityDist, recentInvoices, recentTickets, outages,
   });
 });
@@ -479,7 +486,48 @@ router.get('/reports', authRequired, requireRole('admin', 'manager'), (req, res)
   db.tickets.forEach((t) => { ticketByCategory[t.category] = (ticketByCategory[t.category] || 0) + 1; });
   const totalBilled = db.invoices.reduce((s, i) => s + i.amount, 0);
   const totalCollected = db.invoices.reduce((s, i) => s + (i.paidAmount || 0), 0);
-  res.json({ mrr, arpu, churnRate, churned, activeCount: active.length, revenueByMonth, revenueByPlan, cityRevenue, paymentMethods, ticketByStatus, ticketByCategory, totalBilled, totalCollected, collectionRate: totalBilled ? Math.round((totalCollected / totalBilled) * 100) : 0 });
+
+  // ---- profit & loss ----
+  const expenses = db.expenses || [];
+  const pnl = [];
+  for (let m = 5; m >= 0; m--) {
+    const key = monthKey(m);
+    const collectedMonth = db.invoices.filter((i) => i.month === key).reduce((s, i) => s + (i.paidAmount || 0), 0);
+    const expenseMonth = expenses.filter((e) => e.month === key).reduce((s, e) => s + e.amount, 0);
+    pnl.push({ month: key, revenue: collectedMonth, expenses: expenseMonth, profit: collectedMonth - expenseMonth });
+  }
+  const expenseByCategory = {};
+  expenses.forEach((e) => { expenseByCategory[e.category] = (expenseByCategory[e.category] || 0) + e.amount; });
+  const expenseCategories = Object.entries(expenseByCategory).map(([category, amount]) => ({ category, amount })).sort((a, b) => b.amount - a.amount);
+  const thisMonthKey = monthKey(0);
+  const monthRevenue = pnl[pnl.length - 1]?.revenue || 0;
+  const monthExpenses = pnl[pnl.length - 1]?.expenses || 0;
+  const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
+
+  // ---- sales pipeline ----
+  const leads = db.leads || [];
+  const pipeline = ['new', 'contacted', 'survey', 'proposal', 'won', 'lost'].map((stage) => ({
+    stage,
+    count: leads.filter((l) => l.stage === stage).length,
+    value: leads.filter((l) => l.stage === stage).reduce((s, l) => s + (l.value || 0), 0),
+  }));
+  const wonLeads = leads.filter((l) => l.stage === 'won').length;
+  const conversionRate = leads.length ? Math.round((wonLeads / leads.length) * 1000) / 10 : 0;
+
+  res.json({
+    mrr, arpu, churnRate, churned, activeCount: active.length,
+    revenueByMonth, revenueByPlan, cityRevenue, paymentMethods, ticketByStatus, ticketByCategory,
+    totalBilled, totalCollected, collectionRate: totalBilled ? Math.round((totalCollected / totalBilled) * 100) : 0,
+    pnl, expenseCategories, monthRevenue, monthExpenses,
+    netProfit: monthRevenue - monthExpenses,
+    profitMargin: monthRevenue ? Math.round(((monthRevenue - monthExpenses) / monthRevenue) * 1000) / 10 : 0,
+    totalExpenses, pipeline, conversionRate, leadsTotal: leads.length,
+    inventory: (() => {
+      const items = db.inventory || [];
+      return { skus: items.length, stockValue: items.reduce((s, i) => s + i.inStock * i.cost, 0), lowStock: items.filter((i) => i.inStock <= i.reorderLevel).length };
+    })(),
+    thisMonthKey,
+  });
 });
 
 // ---------- usage ----------
@@ -605,6 +653,347 @@ router.post('/portal/tickets', authRequired, (req, res) => {
     return t;
   });
   res.status(201).json(created);
+});
+
+// ---------- account / profile ----------
+router.put('/auth/profile', authRequired, (req, res) => {
+  const { name, email } = req.body || {};
+  const updated = updateDB((db) => {
+    const u = db.users.find((x) => x.id === req.user.id);
+    if (!u) return null;
+    if (email && db.users.some((x) => x.id !== u.id && x.email.toLowerCase() === String(email).toLowerCase())) return { conflict: true };
+    if (name) { u.name = name; u.avatar = name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(); }
+    if (email) u.email = email;
+    const { password, ...safe } = u;
+    return safe;
+  });
+  if (!updated) return res.status(404).json({ error: 'User not found.' });
+  if (updated.conflict) return res.status(400).json({ error: 'That email is already in use.' });
+  res.json(updated);
+});
+
+router.post('/auth/change-password', authRequired, (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Current and new password required.' });
+  if (String(newPassword).length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  const db = readDB();
+  const user = db.users.find((u) => u.id === req.user.id);
+  if (!user || !bcrypt.compareSync(currentPassword, user.password)) return res.status(400).json({ error: 'Current password is incorrect.' });
+  updateDB((d) => { const u = d.users.find((x) => x.id === req.user.id); u.password = bcrypt.hashSync(newPassword, 10); });
+  res.json({ ok: true });
+});
+
+// ---------- bulk customer actions ----------
+router.post('/customers/bulk', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const { ids, action } = req.body || {};
+  if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ error: 'ids array required.' });
+  if (!['activate', 'suspend', 'delete', 'invoice'].includes(action)) return res.status(400).json({ error: 'Unknown bulk action.' });
+
+  const result = updateDB((db) => {
+    let affected = 0;
+    ids.forEach((id) => {
+      const c = db.customers.find((x) => x.id === id);
+      if (!c) return;
+      if (action === 'delete') {
+        db.customers = db.customers.filter((x) => x.id !== id);
+        db.subscriptions = db.subscriptions.filter((s) => s.customerId !== id);
+      } else if (action === 'invoice') {
+        const month = monthKey(0);
+        if (db.invoices.some((i) => i.customerId === id && i.month === month)) return;
+        const plan = db.plans.find((p) => p.id === c.planId);
+        db.invoices.push({ id: uid('inv'), customerId: id, planId: c.planId, month, issueDate: `${month}-05`, dueDate: `${month}-20`, amount: plan ? plan.price : 0, paidAmount: 0, status: 'pending', method: null, createdAt: new Date().toISOString().slice(0, 10) });
+      } else {
+        c.status = action === 'activate' ? 'active' : 'suspended';
+        const sub = db.subscriptions.find((s) => s.customerId === id);
+        if (sub) sub.status = action === 'activate' ? 'active' : 'suspended';
+      }
+      affected++;
+    });
+    return { affected, action };
+  });
+  res.json(result);
+});
+
+// ---------- invoice detail / reminders ----------
+router.get('/invoices/:id', authRequired, (req, res) => {
+  const db = readDB();
+  const inv = db.invoices.find((x) => x.id === req.params.id);
+  if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
+  if (req.user.role === 'customer' && inv.customerId !== req.user.customerId) return res.status(403).json({ error: 'Forbidden.' });
+  res.json({
+    invoice: inv,
+    customer: db.customers.find((c) => c.id === inv.customerId),
+    plan: db.plans.find((p) => p.id === inv.planId),
+    subscription: db.subscriptions.find((s) => s.customerId === inv.customerId),
+    payments: db.payments.filter((p) => p.invoiceId === inv.id),
+    settings: db.settings,
+  });
+});
+
+router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const { ids, channel = 'sms' } = req.body || {};
+  const result = updateDB((db) => {
+    db.reminders = db.reminders || [];
+    const targets = Array.isArray(ids) && ids.length
+      ? db.invoices.filter((i) => ids.includes(i.id))
+      : db.invoices.filter((i) => i.status === 'overdue');
+    let sent = 0;
+    targets.forEach((inv) => {
+      if (inv.status === 'paid') return;
+      const customer = db.customers.find((c) => c.id === inv.customerId);
+      const due = inv.amount - (inv.paidAmount || 0);
+      db.reminders.push({
+        id: uid('rmd'), invoiceId: inv.id, customerId: inv.customerId, channel,
+        amount: due, sentAt: new Date().toISOString(), sentBy: req.user.id,
+        message: `Dear ${customer?.name || 'customer'}, your invoice ${inv.id} of Rs ${due} is overdue. Please pay to avoid disconnection.`,
+      });
+      if (db.notifications.length < 200) {
+        db.notifications.unshift({ id: uid('ntf'), title: `Reminder sent to ${customer?.name || 'customer'}`, message: `${channel.toUpperCase()} reminder for invoice ${inv.id} (${inv.month}).`, type: 'billing', read: false, date: new Date().toISOString() });
+      }
+      sent++;
+    });
+    return { sent, channel };
+  });
+  res.json(result);
+});
+
+router.get('/reminders', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const db = readDB();
+  const list = (db.reminders || []).map((r) => ({ ...r, customer: db.customers.find((c) => c.id === r.customerId) })).reverse();
+  res.json(paginate(list, req));
+});
+
+// ---------- inventory ----------
+router.get('/inventory', authRequired, (req, res) => {
+  const db = readDB();
+  let list = db.inventory || [];
+  if (req.query.category) list = list.filter((i) => i.category === req.query.category);
+  const q = (req.query.q || '').toLowerCase();
+  if (q) list = list.filter((i) => i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q));
+  res.json(paginate(list, { query: { ...req.query, limit: req.query.limit || '50' } }));
+});
+
+router.get('/inventory/stats', authRequired, (req, res) => {
+  const db = readDB();
+  const items = db.inventory || [];
+  const stockValue = items.reduce((s, i) => s + i.inStock * i.cost, 0);
+  const totalValue = items.reduce((s, i) => s + i.total * i.cost, 0);
+  const lowStock = items.filter((i) => i.inStock <= i.reorderLevel).length;
+  const byCategory = {};
+  items.forEach((i) => { byCategory[i.category] = (byCategory[i.category] || 0) + i.inStock; });
+  res.json({
+    skus: items.length,
+    totalUnits: items.reduce((s, i) => s + i.total, 0),
+    inStock: items.reduce((s, i) => s + i.inStock, 0),
+    assigned: items.reduce((s, i) => s + i.assigned, 0),
+    stockValue, totalValue, lowStock,
+    byCategory: Object.entries(byCategory).map(([category, units]) => ({ category, units })),
+  });
+});
+
+router.post('/inventory', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const b = req.body || {};
+  if (!b.name || !b.category) return res.status(400).json({ error: 'name and category required.' });
+  const created = updateDB((db) => {
+    db.inventory = db.inventory || [];
+    const total = Number(b.total || 0);
+    const item = {
+      id: uid('itm'), name: b.name, category: b.category,
+      sku: b.sku || `ISP-${String(b.category).toUpperCase().slice(0, 3)}-${Math.floor(Math.random() * 9000 + 1000)}`,
+      total, assigned: 0, inStock: total, cost: Number(b.cost || 0),
+      location: b.location || 'Central Warehouse Karachi', supplier: b.supplier || '',
+      reorderLevel: Number(b.reorderLevel || 5), updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    db.inventory.push(item);
+    return item;
+  });
+  res.status(201).json(created);
+});
+
+router.put('/inventory/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const updated = updateDB((db) => {
+    const item = (db.inventory || []).find((x) => x.id === req.params.id);
+    if (!item) return null;
+    const { total, assigned } = req.body || {};
+    Object.assign(item, req.body || {});
+    if (total !== undefined) item.total = Number(total);
+    if (assigned !== undefined) item.assigned = Number(assigned);
+    item.inStock = Math.max(0, Number(item.total) - Number(item.assigned || 0));
+    item.updatedAt = new Date().toISOString().slice(0, 10);
+    delete item.id;
+    return item;
+  });
+  if (!updated) return res.status(404).json({ error: 'Item not found.' });
+  res.json(updated);
+});
+
+router.post('/inventory/:id/assign', authRequired, requireRole('admin', 'manager', 'technician'), (req, res) => {
+  const { customerId, quantity = 1 } = req.body || {};
+  const result = updateDB((db) => {
+    const item = (db.inventory || []).find((x) => x.id === req.params.id);
+    if (!item) return { error: 'Item not found.' };
+    const customer = db.customers.find((c) => c.id === customerId);
+    if (!customer) return { error: 'Customer not found.' };
+    const qty = Math.max(1, Number(quantity));
+    if (item.inStock < qty) return { error: `Only ${item.inStock} unit(s) in stock.` };
+    item.assigned += qty;
+    item.inStock -= qty;
+    item.updatedAt = new Date().toISOString().slice(0, 10);
+    customer.notes = `${customer.notes || ''}${customer.notes ? ' | ' : ''}Assigned ${qty}× ${item.name} on ${new Date().toISOString().slice(0, 10)}`.trim();
+    return { item, customerId };
+  });
+  if (result.error) return res.status(400).json({ error: result.error });
+  res.json(result.item);
+});
+
+router.delete('/inventory/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const ok = updateDB((db) => {
+    const before = (db.inventory || []).length;
+    db.inventory = (db.inventory || []).filter((x) => x.id !== req.params.id);
+    return db.inventory.length < before;
+  });
+  if (!ok) return res.status(404).json({ error: 'Item not found.' });
+  res.json({ ok: true });
+});
+
+// ---------- sales leads ----------
+router.get('/leads', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const db = readDB();
+  let list = (db.leads || []).map((l) => ({ ...l, plan: db.plans.find((p) => p.id === l.planId) }));
+  if (req.query.stage) list = list.filter((l) => l.stage === req.query.stage);
+  const q = (req.query.q || '').toLowerCase();
+  if (q) list = list.filter((l) => l.name.toLowerCase().includes(q) || l.phone.includes(q));
+  list.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  res.json(paginate(list, req));
+});
+
+router.post('/leads', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const b = req.body || {};
+  if (!b.name || !b.phone) return res.status(400).json({ error: 'name and phone required.' });
+  const created = updateDB((db) => {
+    db.leads = db.leads || [];
+    const lead = {
+      id: uid('led'), name: b.name, phone: b.phone, email: b.email || '', city: b.city || 'Karachi',
+      area: b.area || '', address: b.address || '', source: b.source || 'Website', stage: b.stage || 'new',
+      planId: b.planId || db.plans[0].id, value: Number(b.value || 0), owner: b.owner || req.user.id,
+      notes: b.notes || '', createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10),
+    };
+    db.leads.push(lead);
+    return lead;
+  });
+  res.status(201).json(created);
+});
+
+router.put('/leads/:id', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const updated = updateDB((db) => {
+    const l = (db.leads || []).find((x) => x.id === req.params.id);
+    if (!l) return null;
+    Object.assign(l, req.body || {}); delete l.id;
+    l.updatedAt = new Date().toISOString().slice(0, 10);
+    return l;
+  });
+  if (!updated) return res.status(404).json({ error: 'Lead not found.' });
+  res.json(updated);
+});
+
+router.delete('/leads/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const ok = updateDB((db) => {
+    const before = (db.leads || []).length;
+    db.leads = (db.leads || []).filter((x) => x.id !== req.params.id);
+    return db.leads.length < before;
+  });
+  if (!ok) return res.status(404).json({ error: 'Lead not found.' });
+  res.json({ ok: true });
+});
+
+router.post('/leads/:id/convert', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const result = updateDB((db) => {
+    const lead = (db.leads || []).find((x) => x.id === req.params.id);
+    if (!lead) return { error: 'Lead not found.' };
+    if (lead.convertedCustomerId) return { error: 'Lead already converted.' };
+    const id = `cus_${String(db.customers.length + 1).padStart(4, '0')}_${Date.now().toString(36).slice(-3)}`;
+    const customer = {
+      id, name: lead.name, email: lead.email || `${lead.id}@example.com`, phone: lead.phone, cnic: '',
+      city: lead.city, area: lead.area, address: lead.address, status: 'pending',
+      joinDate: new Date().toISOString().slice(0, 10), planId: lead.planId, balance: 0,
+      notes: `Converted from lead ${lead.id}`,
+    };
+    db.customers.push(customer);
+    db.subscriptions = db.subscriptions || [];
+    db.subscriptions.push({ id: uid('sub'), customerId: id, planId: lead.planId, status: 'pending', installDate: customer.joinDate, routerModel: 'TP-Link Archer C6', ipAddress: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0 });
+    db.usage = db.usage || [];
+    db.usage.push({ id: uid('use'), customerId: id, weekly: [], totalDownload: 0, totalUpload: 0 });
+    lead.stage = 'won';
+    lead.convertedCustomerId = id;
+    lead.updatedAt = new Date().toISOString().slice(0, 10);
+    return { lead, customer };
+  });
+  if (result.error) return res.status(400).json({ error: result.error });
+  res.status(201).json(result);
+});
+
+// ---------- expenses ----------
+router.get('/expenses', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  let list = [...(db.expenses || [])];
+  if (req.query.month) list = list.filter((e) => e.month === req.query.month);
+  if (req.query.category) list = list.filter((e) => e.category === req.query.category);
+  list.sort((a, b) => b.date.localeCompare(a.date));
+  res.json(paginate(list, req));
+});
+
+router.post('/expenses', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const b = req.body || {};
+  if (!b.category || !b.amount) return res.status(400).json({ error: 'category and amount required.' });
+  const created = updateDB((db) => {
+    db.expenses = db.expenses || [];
+    const date = b.date || new Date().toISOString().slice(0, 10);
+    const exp = { id: uid('exp'), category: b.category, description: b.description || '', amount: Number(b.amount), date, month: date.slice(0, 7), method: b.method || 'Bank Transfer', vendor: b.vendor || '', createdBy: req.user.id };
+    db.expenses.push(exp);
+    return exp;
+  });
+  res.status(201).json(created);
+});
+
+router.delete('/expenses/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const ok = updateDB((db) => {
+    const before = (db.expenses || []).length;
+    db.expenses = (db.expenses || []).filter((e) => e.id !== req.params.id);
+    return db.expenses.length < before;
+  });
+  if (!ok) return res.status(404).json({ error: 'Expense not found.' });
+  res.json({ ok: true });
+});
+
+// ---------- audit log ----------
+router.get('/audit', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  let list = [...(db.auditLog || [])];
+  if (req.query.role) list = list.filter((a) => a.role === req.query.role);
+  const q = (req.query.q || '').toLowerCase();
+  if (q) list = list.filter((a) => (a.userName || '').toLowerCase().includes(q) || (a.action || '').toLowerCase().includes(q) || (a.path || '').toLowerCase().includes(q));
+  res.json(paginate(list, req));
+});
+
+// ---------- global search ----------
+router.get('/search', authRequired, (req, res) => {
+  const q = String(req.query.q || '').trim().toLowerCase();
+  if (q.length < 2) return res.json({ customers: [], tickets: [], invoices: [], leads: [] });
+  const db = readDB();
+  const isCustomer = req.user.role === 'customer';
+  const customers = isCustomer ? [] : db.customers
+    .filter((c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.phone.includes(q) || c.id.toLowerCase().includes(q))
+    .slice(0, 5).map((c) => ({ id: c.id, label: c.name, sub: `${c.city} · ${c.status}`, to: `/customers/${c.id}` }));
+  const tickets = db.tickets
+    .filter((t) => (isCustomer ? t.customerId === req.user.customerId : true) && (t.subject.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)))
+    .slice(0, 5).map((t) => ({ id: t.id, label: t.subject, sub: `${t.status} · ${t.priority}`, to: '/tickets' }));
+  const invoices = db.invoices
+    .filter((i) => (isCustomer ? i.customerId === req.user.customerId : true) && (i.id.toLowerCase().includes(q) || i.month.includes(q)))
+    .slice(0, 5).map((i) => ({ id: i.id, label: `${i.id} · ${i.month}`, sub: `Rs ${i.amount} · ${i.status}`, to: '/billing' }));
+  const leads = isCustomer ? [] : (db.leads || [])
+    .filter((l) => l.name.toLowerCase().includes(q) || l.phone.includes(q))
+    .slice(0, 5).map((l) => ({ id: l.id, label: l.name, sub: `lead · ${l.stage}`, to: '/leads' }));
+  res.json({ customers, tickets, invoices, leads });
 });
 
 // ---------- health ----------
