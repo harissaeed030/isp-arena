@@ -1,0 +1,29 @@
+{
+  "name": "isp-arena",
+  "version": "1.0.0",
+  "description": "ISP Arena — Complete Advanced ISP Management System (customers, plans, billing, network, tickets, field ops, reports, customer portal)",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "install:all": "npm install && npm --prefix client install",
+    "dev": "concurrently \"npm run dev:server\" \"npm run dev:client\"",
+    "dev:server": "node server/index.js",
+    "dev:client": "npm --prefix client run dev",
+    "build": "npm --prefix client run build",
+    "start": "node server/index.js",
+    "test": "node --test server/api.test.js",
+    "seed": "node server/seed.js"
+  },
+  "dependencies": {
+    "bcryptjs": "^2.4.3",
+    "cors": "^2.8.5",
+    "express": "^4.19.2",
+    "jsonwebtoken": "^9.0.2"
+  },
+  "devDependencies": {
+    "concurrently": "^9.0.1"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
