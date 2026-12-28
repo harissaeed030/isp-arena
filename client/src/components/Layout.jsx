@@ -3,8 +3,10 @@ import { NavLink, useNavigate, Outlet, Link } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Wifi, ReceiptText, LifeBuoy, Network, Wrench, BarChart3, Settings,
   LogOut, Bell, Menu, X, ShieldCheck, Gauge, UserCog, Boxes, TrendingUp, Wallet, Search,
-  ScrollText, Command,
+  ScrollText, Command, Building2, Layers, PlugZap, ShieldAlert, Sun, Moon,
 } from 'lucide-react';
+import { useTheme } from '../context/ThemeContext';
+import { hasPerm } from '../lib/perms';
 import { useAuth } from '../context/AuthContext';
 import { api, fmtDateTime, initials } from '../lib/api';
 import { Badge, cx } from './ui';
@@ -23,7 +25,11 @@ const NAV = [
   { to: '/usage', label: 'Usage', icon: Gauge, roles: ['admin', 'manager'] },
   { to: '/reports', label: 'Reports', icon: BarChart3, roles: ['admin', 'manager'] },
   { to: '/audit', label: 'Audit Trail', icon: ScrollText, roles: ['admin', 'manager'] },
-  { to: '/users', label: 'Staff & Roles', icon: UserCog, roles: ['admin'] },
+  { to: '/tenants', label: 'Tenants & Branches', icon: Building2, roles: ['super_admin', 'admin', 'manager'], perm: 'tenants.view' },
+  { to: '/ipam', label: 'IP Addresses', icon: Layers, roles: ['super_admin', 'admin', 'manager', 'technician'], perm: 'ipam.view' },
+  { to: '/integrations', label: 'Integrations', icon: PlugZap, roles: ['super_admin', 'admin', 'manager'], perm: 'integrations.view' },
+  { to: '/security', label: 'Security & Backups', icon: ShieldAlert, roles: ['super_admin', 'admin', 'manager'], perm: 'security.view' },
+  { to: '/users', label: 'Staff & Roles', icon: UserCog, roles: ['admin', 'super_admin'] },
   { to: '/settings', label: 'Settings', icon: Settings, roles: ['admin', 'manager'] },
   { to: '/profile', label: 'My Account', icon: ShieldCheck, roles: ['admin', 'manager', 'support', 'technician'] },
 ];
@@ -137,6 +143,7 @@ function CommandPalette({ open, onClose }) {
 
 export default function Layout() {
   const { user, logout } = useAuth();
+  const { theme, toggle } = useTheme();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [notif, setNotif] = useState(false);
@@ -155,7 +162,7 @@ export default function Layout() {
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('notifications-read', loadUnread); };
   }, []);
 
-  const nav = NAV.filter((n) => n.roles.includes(user?.role));
+  const nav = NAV.filter((n) => (n.roles.includes(user?.role) || user?.role === 'super_admin') && hasPerm(user, n.perm));
   const doLogout = () => { logout(); navigate('/login'); };
 
   return (
@@ -194,14 +201,17 @@ export default function Layout() {
       {open && <div className="fixed inset-0 z-30 bg-slate-900/40 lg:hidden" onClick={() => setOpen(false)} />}
 
       <div className="lg:pl-64">
-        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/90 px-4 backdrop-blur sm:px-6">
+        <header className="sticky top-0 z-20 flex h-16 items-center gap-3 border-b border-slate-200 bg-white/90 px-4 backdrop-blur dark:border-slate-800 dark:bg-slate-950/80 sm:px-6">
           <button className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 lg:hidden" onClick={() => setOpen(true)}><Menu size={20} /></button>
           <div className="hidden sm:block">
             <p className="text-sm font-semibold text-slate-800">Welcome back, {user?.name?.split(' ')[0]} 👋</p>
             <p className="text-xs text-slate-500">Here's what's happening across your network today.</p>
           </div>
           <div className="ml-auto flex items-center gap-2">
-            <button onClick={() => setPalette(true)} className="hidden items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-50 sm:flex">
+            <button onClick={toggle} className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800" title="Toggle theme">
+              {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
+            </button>
+            <button onClick={() => setPalette(true)} className="hidden items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-500 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-400 dark:hover:bg-slate-800 sm:flex">
               <Search size={14} /> Search
               <kbd className="ml-2 rounded border border-slate-200 bg-slate-50 px-1.5 py-0.5 text-[10px] font-semibold"><Command size={9} className="inline" /> K</kbd>
             </button>

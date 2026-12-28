@@ -8,3 +8,7 @@ build/
 server/data/db.json
 coverage/
 .vite/
+server/data/isp-arena.sqlite
+server/data/isp-arena.sqlite-wal
+server/data/isp-arena.sqlite-shm
+server/data/backups/

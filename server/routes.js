@@ -3,6 +3,8 @@ const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
 const { signToken, authRequired, requireRole } = require('./middleware/auth');
 const { loginLimiter } = require('./middleware/security');
+const { permissionsFor, scopeFor, inScope } = require('./tenancy');
+const crypto = require('crypto');
 
 const router = express.Router();
 
@@ -13,6 +15,11 @@ function paginate(list, req) {
   const total = list.length;
   const items = list.slice((page - 1) * limit, page * limit);
   return { items, total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) };
+}
+function scoped(list, req) {
+  const s = scopeFor(req.user, req);
+  if (s.tenantId) return list.filter((x) => inScope(x, { tenantId: s.tenantId }));
+  return list;
 }
 function monthKey(offset = 0) { const d = new Date(); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 7); }
 function enrichCustomer(db, c) {
@@ -32,13 +39,88 @@ router.post('/auth/login', loginLimiter, (req, res) => {
   if (!user || !bcrypt.compareSync(password, user.password)) return res.status(401).json({ error: 'Invalid email or password.' });
   if (user.active === false) return res.status(403).json({ error: 'Account disabled. Contact admin.' });
   const token = signToken(user);
-  res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar, customerId: user.customerId || null } });
+  try {
+    require('./db/sqlite').getDB().prepare('INSERT INTO sessions (id, user_id, tenant_id, token_version, ip, user_agent, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(`ses_${Date.now().toString(36)}`, user.id, user.tenantId || null, user.tokenVersion || 0, req.ip, String(req.headers['user-agent'] || '').slice(0, 200), new Date().toISOString());
+  } catch { /* SQLite optional */ }
+  res.json({
+    token,
+    user: {
+      id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar,
+      customerId: user.customerId || null, tenantId: user.tenantId || null, branchId: user.branchId || null,
+      permissions: permissionsFor(user),
+    },
+  });
 });
 
 router.get('/auth/me', authRequired, (req, res) => {
   const db = readDB();
   const user = db.users.find((u) => u.id === req.user.id);
-  res.json({ user: { id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar, customerId: user.customerId || null } });
+  res.json({
+    user: {
+      id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar,
+      customerId: user.customerId || null, tenantId: user.tenantId || null, branchId: user.branchId || null,
+      permissions: permissionsFor(user),
+      tenant: (db.tenants || []).find((t) => t.id === user.tenantId) || null,
+      branch: (db.branches || []).find((b) => b.id === user.branchId) || null,
+    },
+  });
+});
+
+// ---------- session management ----------
+router.post('/auth/logout-all', authRequired, (req, res) => {
+  updateDB((db) => {
+    const u = db.users.find((x) => x.id === req.user.id);
+    if (u) u.tokenVersion = (u.tokenVersion || 0) + 1;
+  });
+  res.json({ ok: true, message: 'All sessions revoked. Please sign in again.' });
+});
+
+// ---------- password reset ----------
+router.post('/auth/forgot-password', (req, res) => {
+  const email = String(req.body?.email || '').toLowerCase();
+  const generic = { ok: true, message: 'If that address exists, a reset link has been sent.' };
+  if (!email) return res.status(400).json({ error: 'Email is required.' });
+  const db = readDB();
+  const user = db.users.find((u) => u.email.toLowerCase() === email);
+  if (!user) return res.json(generic); // no user enumeration
+
+  const token = crypto.randomBytes(32).toString('hex');
+  const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
+  updateDB((d) => {
+    d.passwordResets = (d.passwordResets || []).filter((r) => r.userId !== user.id);
+    d.passwordResets.push({
+      id: uid('pwr'), userId: user.id, tokenHash, used: false,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 30 * 60_000).toISOString(),
+    });
+  });
+
+  const smtpConfigured = Boolean(db.settings?.integrations?.smtp?.host);
+  // Never leak the token in production. In dev/demo we return it so the flow is testable end-to-end.
+  if (process.env.NODE_ENV === 'production' || smtpConfigured) return res.json(generic);
+  res.json({ ...generic, devToken: token, note: 'SMTP not configured — dev token returned for local testing.' });
+});
+
+router.post('/auth/reset-password', (req, res) => {
+  const { token, newPassword } = req.body || {};
+  if (!token || !newPassword) return res.status(400).json({ error: 'token and newPassword are required.' });
+  if (String(newPassword).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
+  const tokenHash = crypto.createHash('sha256').update(String(token)).digest('hex');
+  const db = readDB();
+  const reset = (db.passwordResets || []).find((r) => r.tokenHash === tokenHash && !r.used);
+  if (!reset) return res.status(400).json({ error: 'Invalid or already used reset token.' });
+  if (new Date(reset.expiresAt) < new Date()) return res.status(400).json({ error: 'Reset token has expired.' });
+
+  updateDB((d) => {
+    const user = d.users.find((u) => u.id === reset.userId);
+    if (!user) return;
+    user.password = bcrypt.hashSync(newPassword, 10);
+    user.tokenVersion = (user.tokenVersion || 0) + 1; // invalidate existing sessions
+    const r = d.passwordResets.find((x) => x.id === reset.id);
+    if (r) { r.used = true; r.usedAt = new Date().toISOString(); }
+  });
+  res.json({ ok: true, message: 'Password updated. Please sign in with your new password.' });
 });
 
 // ---------- dashboard ----------
@@ -97,7 +179,7 @@ router.get('/dashboard', authRequired, (req, res) => {
 // ---------- customers ----------
 router.get('/customers', authRequired, (req, res) => {
   const db = readDB();
-  let list = db.customers.map((c) => enrichCustomer(db, c));
+  let list = scoped(db.customers, req).map((c) => enrichCustomer(db, c));
   const q = (req.query.q || '').toLowerCase();
   if (q) list = list.filter((c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.phone.includes(q) || c.id.toLowerCase().includes(q));
   if (req.query.status) list = list.filter((c) => c.status === req.query.status);
@@ -225,7 +307,7 @@ router.put('/subscriptions/:id', authRequired, requireRole('admin', 'manager', '
 // ---------- invoices & payments ----------
 router.get('/invoices', authRequired, (req, res) => {
   const db = readDB();
-  let list = db.invoices.map((i) => ({ ...i, customer: db.customers.find((c) => c.id === i.customerId), plan: db.plans.find((p) => p.id === i.planId) }));
+  let list = scoped(db.invoices, req).map((i) => ({ ...i, customer: db.customers.find((c) => c.id === i.customerId), plan: db.plans.find((p) => p.id === i.planId) }));
   if (req.query.status) list = list.filter((i) => i.status === req.query.status);
   if (req.query.month) list = list.filter((i) => i.month === req.query.month);
   if (req.query.customerId) list = list.filter((i) => i.customerId === req.query.customerId);
@@ -295,7 +377,7 @@ router.put('/invoices/:id', authRequired, requireRole('admin', 'manager'), (req,
 
 router.get('/payments', authRequired, (req, res) => {
   const db = readDB();
-  let list = db.payments.map((p) => ({ ...p, customer: db.customers.find((c) => c.id === p.customerId) }));
+  let list = scoped(db.payments, req).map((p) => ({ ...p, customer: db.customers.find((c) => c.id === p.customerId) }));
   if (req.query.customerId) list = list.filter((p) => p.customerId === req.query.customerId);
   list.sort((a, b) => b.date.localeCompare(a.date));
   res.json(paginate(list, req));
@@ -319,7 +401,7 @@ router.post('/payments', authRequired, requireRole('admin', 'manager', 'support'
 // ---------- tickets ----------
 router.get('/tickets', authRequired, (req, res) => {
   const db = readDB();
-  let list = db.tickets.map((t) => ({ ...t, customer: db.customers.find((c) => c.id === t.customerId), assigneeUser: db.users.find((u) => u.id === t.assignee) }));
+  let list = scoped(db.tickets, req).map((t) => ({ ...t, customer: db.customers.find((c) => c.id === t.customerId), assigneeUser: db.users.find((u) => u.id === t.assignee) }));
   if (req.query.status) list = list.filter((t) => t.status === req.query.status);
   if (req.query.priority) list = list.filter((t) => t.priority === req.query.priority);
   if (req.query.customerId) list = list.filter((t) => t.customerId === req.query.customerId);
@@ -373,7 +455,7 @@ router.post('/tickets/:id/message', authRequired, (req, res) => {
 // ---------- network ----------
 router.get('/network/nodes', authRequired, (req, res) => {
   const db = readDB();
-  res.json(db.nodes);
+  res.json(scoped(db.nodes, req));
 });
 router.post('/network/nodes', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const b = req.body || {};
@@ -425,7 +507,7 @@ router.get('/network/stats', authRequired, (req, res) => {
 // ---------- jobs ----------
 router.get('/jobs', authRequired, (req, res) => {
   const db = readDB();
-  let list = db.jobs.map((j) => ({ ...j, customer: db.customers.find((c) => c.id === j.customerId), technician: db.users.find((u) => u.id === j.technicianId) }));
+  let list = scoped(db.jobs, req).map((j) => ({ ...j, customer: db.customers.find((c) => c.id === j.customerId), technician: db.users.find((u) => u.id === j.technicianId) }));
   if (req.query.status) list = list.filter((j) => j.status === req.query.status);
   if (req.query.technicianId) list = list.filter((j) => j.technicianId === req.query.technicianId);
   list.sort((a, b) => a.date.localeCompare(b.date));
@@ -582,7 +664,16 @@ router.post('/users', authRequired, requireRole('admin'), (req, res) => {
   if (!b.name || !b.email || !b.password || !b.role) return res.status(400).json({ error: 'name, email, password, role required.' });
   const created = updateDB((db) => {
     if (db.users.some((u) => u.email.toLowerCase() === b.email.toLowerCase())) return null;
-    const u = { id: uid('usr'), name: b.name, email: b.email, password: bcrypt.hashSync(b.password, 10), role: b.role, avatar: b.name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(), customerId: b.customerId || null, active: true, createdAt: new Date().toISOString().slice(0, 10) };
+    const u = {
+      id: uid('usr'), name: b.name, email: b.email, password: bcrypt.hashSync(b.password, 10), role: b.role,
+      avatar: b.name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+      customerId: b.customerId || null, active: true, createdAt: new Date().toISOString().slice(0, 10),
+      tenantId: b.tenantId || req.user.tenantId || 'tnt_default',
+      branchId: b.branchId || req.user.branchId || 'brn_main',
+      permissions: Array.isArray(b.permissions) ? b.permissions : [],
+      deniedPermissions: Array.isArray(b.deniedPermissions) ? b.deniedPermissions : [],
+      tokenVersion: 0,
+    };
     db.users.push(u);
     const { password, ...safe } = u;
     return safe;

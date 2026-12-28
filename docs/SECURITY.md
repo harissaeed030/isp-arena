@@ -1,0 +1,87 @@
+# Security Model
+
+## Authentication
+
+- **JWT** (HS256) signed with `JWT_SECRET`; the server refuses to start in production without
+  a secret of 16+ characters. There is **no hardcoded production fallback**.
+- Token payload: `{ id, email, role, tenantId, branchId, tv }`, 7-day expiry (configurable).
+- **Session revocation** via `tokenVersion` (`tv`): every request compares the token's `tv` to
+  the user's current version. `POST /auth/logout-all`, password change and password reset all
+  bump it, immediately invalidating outstanding tokens.
+- Passwords: **bcrypt**, 10 rounds. Never logged, never returned.
+- Login attempts: **8 per 10 minutes per IP+email**, then `429` with `Retry-After`.
+- Password reset: 32-byte random token, stored only as a SHA-256 hash, single use, 30-minute TTL,
+  no user enumeration (identical response for unknown addresses).
+- New passwords: minimum 8 characters on reset, 6 on change.
+
+## Authorization
+
+- Every route is authenticated (`authRequired`), then guarded by:
+  - `requireRole(...)` for legacy role allowlists, and
+  - `requirePermission('group.action')` for enterprise modules.
+- `super_admin` has `*`; per-user `permissions` / `deniedPermissions` refine any role.
+- The UI hides nav items by permission, but **the server is the enforcement point** — every
+  guarded endpoint is exercised by a negative test (403 assertions).
+
+## Tenant isolation
+
+- Non-super users are hard-scoped to `tenantId` in the auth middleware; list endpoints filter
+  through `scopeFor()`/`inScope()`.
+- Super admins may scope with `?tenantId=`; they never bypass their own authentication.
+- Isolation is covered by an automated test: a second tenant's manager receives `total: 0`
+  customers and invoices.
+
+## Input handling
+
+- All handlers validate required fields and types before touching storage; unknown values are
+  rejected with descriptive `400`s (e.g. CIDR parsing, IP range checks, quantity bounds).
+- SQLite access is exclusively through **prepared statements** with bound parameters — no string
+  interpolation of user input, so SQL injection has no surface in the relational layer.
+- React escapes rendered values, so XSS from stored fields is neutralised; no `dangerouslySetInnerHTML`
+  anywhere in the codebase.
+- Request bodies are capped at 1 MB.
+
+## Transport and headers
+
+- `X-Content-Type-Options: nosniff`, `Referrer-Policy`, `Permissions-Policy`, `x-powered-by` disabled.
+- No `X-Frame-Options`/`frame-ancestors` on purpose, so the app can be embedded in the preview
+  iframe; when self-hosting, add `X-Frame-Options: DENY` at the reverse proxy.
+- TLS is terminated by the reverse proxy (see PRODUCTION.md); set HSTS there.
+- `trust proxy` is enabled so rate limiting sees real client IPs behind a proxy.
+
+## Secrets
+
+- Stored in environment variables only; `.env` is git-ignored and `.env.example` contains no values.
+- Integration passwords live server-side in `settings.integrations` and are **masked** in every
+  API response (`••••`). MikroTik credentials are never returned to the browser.
+- RADIUS `radius_users.password_hash` is excluded from all list responses.
+
+## Auditability
+
+Every state-changing request (POST/PUT/PATCH/DELETE) is recorded with user, role, action label,
+endpoint, status, IP and timestamp; retained up to 1000 entries; surfaced in **Audit Trail**.
+Restores additionally create a notification so destructive operations leave a trace.
+
+## Data protection
+
+- Backups are checksummed; restores verify the checksum and take a safety snapshot first.
+- Referential integrity is checkable on demand (`/api/backups/integrity`, CLI `integrity`).
+- Recommended file permissions: `server/data/` owned by the app user, `660` for the SQLite file
+  (shared read with `freerad` only if FreeRADIUS runs as a different user).
+
+## Known limitations (tracked, not hidden)
+
+1. **No refresh tokens / device binding** — revocation is all-or-nothing per user.
+2. **No 2FA yet** — planned for admin/super-admin roles.
+3. **In-memory rate limiter** — resets on restart and is per-process; move to Redis before
+   running multiple instances.
+4. **JSON store has no row-level authorization** — isolation is enforced at the query layer, not
+   by the database (SQLite tables do carry FK/tenant columns).
+5. **No CSP header** — add a strict `Content-Security-Policy` at the proxy once asset origins
+   are final.
+6. **Demo credentials ship with the seed** — mandatory rotation before any exposure.
+
+## Reporting
+
+Security issues: open a private advisory on the repository or email the maintainer. Do not file
+public issues containing exploit details.

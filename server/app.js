@@ -3,10 +3,22 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const routes = require('./routes');
+const enterpriseRoutes = require('./routes-enterprise');
 const { securityHeaders, apiLimiter } = require('./middleware/security');
 const { auditLog } = require('./middleware/audit');
 
-function createApp() {
+function createApp({ bootstrapDb = true } = {}) {
+  if (bootstrapDb) {
+    try {
+      const { bootstrap } = require('./bootstrap');
+      const report = bootstrap();
+      if (process.env.NODE_ENV !== 'test' && report.sqlite) {
+        console.log(`SQLite ready — migrations: ${report.migrations.length ? report.migrations.join(', ') : 'up to date'}`);
+      }
+    } catch (err) {
+      console.error('bootstrap failed:', err.message);
+    }
+  }
   const app = express();
   app.set('trust proxy', true);
   app.disable('x-powered-by');
@@ -28,6 +40,7 @@ function createApp() {
   app.use('/api', apiLimiter);
   app.use('/api', auditLog);
   app.use('/api', routes);
+  app.use('/api', enterpriseRoutes);
 
   const clientDist = path.join(__dirname, '..', 'client', 'dist');
   if (fs.existsSync(clientDist)) {

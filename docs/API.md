@@ -1,0 +1,103 @@
+# API Documentation
+
+Base URL: `http://<host>:4000/api`
+
+All responses are JSON. Authenticated requests send:
+
+```
+Authorization: Bearer <jwt>
+Content-Type: application/json
+```
+
+Errors: `{ "error": "human readable message" }` with `400` (validation), `401`
+(unauthenticated/expired), `403` (permission), `404`, `409` (conflict), `429` (rate limited),
+`502` (upstream integration failure).
+
+## Authentication
+
+| Method | Path | Body / notes |
+|---|---|---|
+| POST | `/auth/login` | `{email, password}` → `{token, user{permissions, tenantId, branchId}}` |
+| GET | `/auth/me` | current user + tenant + branch + effective permissions |
+| PUT | `/auth/profile` | `{name?, email?}` |
+| POST | `/auth/change-password` | `{currentPassword, newPassword}` |
+| POST | `/auth/logout-all` | bumps `tokenVersion`, revoking every issued token |
+| POST | `/auth/forgot-password` | `{email}` — always 200; returns `devToken` only when SMTP is unconfigured and not production |
+| POST | `/auth/reset-password` | `{token, newPassword}` — single use, 30 min TTL |
+
+## Operational modules
+
+| Area | Endpoints |
+|---|---|
+| Dashboard | `GET /dashboard` |
+| Customers | `GET/POST /customers`, `GET/PUT/DELETE /customers/:id`, `POST /customers/bulk` |
+| Plans | `GET/POST /plans`, `PUT/DELETE /plans/:id` |
+| Subscriptions | `GET/POST /subscriptions`, `PUT /subscriptions/:id` |
+| Invoices | `GET /invoices`, `GET /invoices/:id`, `POST /invoices`, `POST /invoices/generate`, `PUT /invoices/:id/pay`, `PUT /invoices/:id` |
+| Dunning | `POST /invoices/remind`, `GET /reminders` |
+| Payments | `GET/POST /payments` |
+| Tickets | `GET/POST /tickets`, `GET/PUT /tickets/:id`, `POST /tickets/:id/message` |
+| Network | `GET/POST /network/nodes`, `PUT/DELETE /network/nodes/:id`, `GET /network/stats` |
+| Jobs | `GET/POST /jobs`, `PUT/DELETE /jobs/:id` |
+| Inventory | `GET/POST /inventory`, `GET /inventory/stats`, `PUT/DELETE /inventory/:id`, `POST /inventory/:id/assign` |
+| Leads | `GET/POST /leads`, `PUT/DELETE /leads/:id`, `POST /leads/:id/convert` |
+| Expenses | `GET/POST /expenses`, `DELETE /expenses/:id` |
+| Usage | `GET /usage`, `GET /usage/:customerId` |
+| Reports | `GET /reports` (revenue, P&L, pipeline, inventory) |
+| Audit | `GET /audit` |
+| Search | `GET /search?q=` |
+| Notifications | `GET/POST /notifications`, `PUT /notifications/:id/read`, `PUT /notifications/read-all`, `DELETE /notifications/:id` |
+| Staff | `GET/POST /users`, `PUT /users/:id` |
+| Settings | `GET/PUT /settings` |
+| Portal | `GET /portal/me`, `POST /portal/pay`, `POST /portal/tickets` |
+| Health | `GET /health` |
+
+## Enterprise modules
+
+| Area | Endpoint | Permission |
+|---|---|---|
+| Tenants | `GET /tenants`, `POST /tenants`, `PUT/DELETE /tenants/:id` | `tenants.view` / `tenants.manage` |
+| Branches | `GET /branches`, `POST /branches`, `PUT/DELETE /branches/:id` | `branches.view` / `branches.manage` |
+| Platform | `GET /platform/stats` | `tenants.view` |
+| IPAM | `GET /ipam/pools`, `POST /ipam/pools`, `DELETE /ipam/pools/:id`, `GET /ipam/pools/:id/allocations`, `POST /ipam/pools/:id/allocate`, `POST /ipam/allocations/:id/release`, `GET /ipam/stats` | `ipam.view` / `ipam.manage` |
+| Integrations | `GET /integrations`, `PUT /integrations/mikrotik`, `POST /integrations/mikrotik/test`, `GET /integrations/mikrotik/sessions`, `POST /integrations/mikrotik/pppoe` | `integrations.view` / `integrations.manage` |
+| RADIUS | `GET/POST /radius/users`, `POST /radius/users/:username/toggle`, `DELETE /radius/users/:username`, `GET /radius/accounting` | `integrations.*` |
+| Backups | `GET /backups`, `POST /backups`, `POST /backups/:id/verify`, `POST /backups/:id/restore`, `DELETE /backups/:id`, `GET /backups/integrity` | `backups.view` / `backups.manage` |
+| Security | `GET /security/status`, `GET /security/sessions` | `security.view` |
+
+## Examples
+
+```bash
+# login
+TOKEN=$(curl -s -X POST localhost:4000/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"admin@isparena.com","password":"admin123"}' | jq -r .token)
+
+# dashboard KPIs
+curl -s localhost:4000/api/dashboard -H "Authorization: Bearer $TOKEN" | jq .kpis
+
+# allocate an address from a pool
+curl -s -X POST localhost:4000/api/ipam/pools/pool_demo_pppoe/allocate \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"customerId":"cus_0001"}'
+
+# provision a RADIUS/PPPoE user
+curl -s -X POST localhost:4000/api/radius/users \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"username":"pppoe.new","password":"Secret@123","rateLimit":"20M/10M"}'
+
+# create + verify a backup
+curl -s -X POST localhost:4000/api/backups -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
+```
+
+## Tenancy headers
+
+Super admins may scope any request with `?tenantId=<id>` or `X-Tenant-Id: <id>`.
+All other roles are hard-scoped to their own `tenantId` server-side.
+
+## Rate limits
+
+| Scope | Limit |
+|---|---|
+| `POST /auth/login` | 8 attempts / 10 min per IP+email → `429` with `Retry-After` |
+| All `/api/*` | 600 requests / min per IP |

@@ -5,14 +5,53 @@ import {
   Tooltip, ResponsiveContainer, Legend,
 } from 'recharts';
 import {
-  Users, Wallet, ReceiptText, LifeBuoy, Activity, AlertTriangle, ServerCrash, TrendingUp, Boxes, Target,
+  Users, Wallet, ReceiptText, LifeBuoy, Activity, AlertTriangle, ServerCrash, TrendingUp, Boxes, Target, Wrench,
 } from 'lucide-react';
 import { api, money, num, fmtDate } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import { Card, StatCard, Badge, Spinner, Progress, SectionTitle } from '../components/ui';
 
 const COLORS = ['#3366ff', '#8b5cf6', '#10b981', '#f59e0b', '#ef4444', '#06b6d4', '#ec4899', '#84cc16'];
 
+function RoleFocus({ role }) {
+  const [items, setItems] = useState(null);
+  useEffect(() => {
+    const url = role === 'technician' ? '/jobs?status=scheduled&limit=5' : '/tickets?status=open&limit=5';
+    api.get(url).then((r) => setItems(r.items)).catch(() => setItems([]));
+  }, [role]);
+  if (!items) return null;
+  const isTech = role === 'technician';
+  return (
+    <Card className="p-5">
+      <div className="mb-3 flex items-center gap-2">
+        {isTech ? <Wrench size={16} className="text-brand-600" /> : <LifeBuoy size={16} className="text-brand-600" />}
+        <h3 className="font-bold">{isTech ? 'My scheduled jobs' : 'Tickets waiting on support'}</h3>
+        <Link to={isTech ? '/jobs' : '/tickets'} className="ml-auto text-xs font-semibold text-brand-600 hover:underline">Open queue</Link>
+      </div>
+      {items.length === 0 ? (
+        <p className="py-4 text-center text-sm text-slate-500">{isTech ? 'No jobs scheduled — you are all caught up.' : 'No open tickets. Nice work.'}</p>
+      ) : (
+        <div className="divide-y divide-slate-100 dark:divide-slate-800">
+          {items.map((i) => (
+            <div key={i.id} className="flex items-center gap-3 py-2.5">
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold">{isTech ? i.title : i.subject}</p>
+                <p className="text-xs text-slate-500">
+                  {isTech ? `${i.type} · ${fmtDate(i.date)}` : `${i.customer?.name || '—'} · ${i.category}`}
+                </p>
+              </div>
+              <Badge tone={i.priority}>{i.priority}</Badge>
+              {!isTech && <Badge tone={i.status}>{i.status}</Badge>}
+            </div>
+          ))}
+        </div>
+      )}
+    </Card>
+  );
+}
+
 export default function Dashboard() {
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
 
@@ -45,6 +84,8 @@ export default function Dashboard() {
         <StatCard label="Low stock items" value={num(kpis.lowStock)} sub="At or below reorder level" icon={Boxes} tone="amber" />
         <StatCard label="Collected this month" value={money(kpis.collected)} sub={`of ${money(kpis.billed)} billed`} icon={Wallet} tone="sky" />
       </div>
+
+      {['support', 'technician'].includes(user?.role) && <RoleFocus role={user.role} />}
 
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="p-5 lg:col-span-2">

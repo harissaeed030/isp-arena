@@ -16,6 +16,7 @@ function buildSeed() {
   const hash = (pw) => bcrypt.hashSync(pw, 10);
 
   const users = [
+    { id: 'usr_super', name: 'Platform Owner', email: 'super@isparena.com', password: hash('super123'), role: 'super_admin', avatar: 'PO', active: true, tenantId: 'tnt_default', branchId: 'brn_main', tokenVersion: 0, createdAt: daysAgo(400) },
     { id: 'usr_admin', name: 'System Administrator', email: 'admin@isparena.com', password: hash('admin123'), role: 'admin', avatar: 'SA', active: true, createdAt: daysAgo(400) },
     { id: 'usr_manager', name: 'Sara Malik', email: 'manager@isparena.com', password: hash('manager123'), role: 'manager', avatar: 'SM', active: true, createdAt: daysAgo(380) },
     { id: 'usr_support', name: 'Bilal Ahmed', email: 'support@isparena.com', password: hash('support123'), role: 'support', avatar: 'BA', active: true, createdAt: daysAgo(350) },
@@ -321,7 +322,20 @@ function buildSeed() {
     maintenanceMode: false,
   };
 
-  return { users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, reminders: [] };
+  const tenants = [
+    { id: 'tnt_default', name: 'ISP Arena HQ', slug: 'isp-arena', domain: 'isparena.com', plan: 'enterprise', status: 'active', createdAt: daysAgo(400) },
+  ];
+  const branches = [
+    { id: 'brn_main', tenantId: 'tnt_default', name: 'Head Office', code: 'HQ', city: 'Karachi', address: 'Office 12, Shahrah-e-Faisal', phone: '0800-1234567', status: 'active', createdAt: daysAgo(400) },
+    { id: 'brn_lhr', tenantId: 'tnt_default', name: 'Lahore Branch', code: 'LHR', city: 'Lahore', address: 'Johar Town', phone: '042-1234567', status: 'active', createdAt: daysAgo(300) },
+  ];
+  for (const u of users) { if (!u.tenantId) u.tenantId = 'tnt_default'; if (!u.branchId) u.branchId = 'brn_main'; if (u.tokenVersion === undefined) u.tokenVersion = 0; }
+  for (const c of customers) { if (!c.tenantId) c.tenantId = 'tnt_default'; if (!c.branchId) c.branchId = c.city === 'Lahore' ? 'brn_lhr' : 'brn_main'; }
+  for (const coll of ['invoices','payments','tickets','jobs','leads','expenses','inventory','nodes','notifications','usage','auditLog']) {
+    for (const rec of (eval(coll) || [])) { if (!rec.tenantId) rec.tenantId = 'tnt_default'; if (!rec.branchId) rec.branchId = 'brn_main'; }
+  }
+
+  return { tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, reminders: [] };
 }
 
 if (require.main === module) {
