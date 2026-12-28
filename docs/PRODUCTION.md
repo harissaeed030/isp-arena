@@ -23,6 +23,9 @@
 | `ISP_SQLITE_PATH` | no | `<data>/isp-arena.sqlite` | Relational DB file |
 | `ISP_BACKUP_DIR` | no | `<data>/backups` | Snapshot location |
 | `ISP_BACKUP_KEEP` | no | `20` | Snapshots retained |
+| `AUTOMATION_INTERVAL_MINUTES` | no | `60` | Background suspension/reconnection cycle; `0` disables it |
+| `APP_URL` | no | `http://localhost:5173` | Base URL used in password-reset emails |
+| `ISP_DB_FILE` | no | `<data>/db.json` | Override the JSON store path |
 
 ## systemd unit
 
@@ -71,6 +74,14 @@ server {
 ```
 
 The app sets `trust proxy`, so rate limiting keys on the real client IP.
+
+## Email
+
+Configure SMTP under **Integrations → Email (SMTP)** and use **Test connection** plus **Send test email**. Password resets, invoice reminders and suspension notices use it; without it those messages are never reported as sent. Port 465 uses implicit TLS, 587 uses STARTTLS-less plaintext + AUTH (put the app behind a network you trust or use 465).
+
+## Automated suspension
+
+`AUTOMATION_INTERVAL_MINUTES=60` arms the background scheduler. Automation stays inert until an admin enables it in **Automation**, so deploying the scheduler cannot suspend anyone by accident. Run a **dry run** after enabling to confirm the candidate list.
 
 ## Backups (cron)
 

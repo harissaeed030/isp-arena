@@ -76,6 +76,18 @@
 | Restore leaves empty SQLite tables | backup taken on Node < 22 | restore JSON only, re-provision IPAM/RADIUS |
 | Disk filling up | many snapshots | lower `ISP_BACKUP_KEEP`, ship files off-host |
 
+## Email and automation
+
+| Symptom | Cause / fix |
+|---|---|
+| `POST /integrations/smtp/test` → `stage: config` | Host/from are blank. Save the SMTP card first. |
+| `stage: connect`, `ETIMEDOUT`/`ECONNREFUSED` | Wrong host/port, or the host blocks outbound SMTP. Try 587 or 465 (implicit TLS). |
+| `stage: auth` / `535` | Use an app password (Gmail/Workspace) and the full address as the username. |
+| Reminders return `email.delivered: 0` | Delivery is reported honestly; inspect `email.failed[].stage` — nothing is retried silently. |
+| Customer still suspended after paying | Payment must zero the balance. Check the invoice `paidAmount`; `PUT /invoices/:id/pay` reactivates only fully settled accounts. |
+| Automation never runs on its own | `settings.automation.enabled` is false, or `AUTOMATION_INTERVAL_MINUTES=0`. Run a cycle from **Automation** to confirm candidates. |
+| `mikrotik-disable` error in a run summary | `disableMikrotik` is on but no router is configured. Disable that option or configure MikroTik first. |
+
 ## Frontend
 
 | Symptom | Cause | Fix |

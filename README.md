@@ -146,7 +146,7 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (31 tests) against the real Express app on an ephemeral port. Covers health, auth rejection, token enforcement, dashboard KPIs, role-based access control, the customer portal, invoice payments, inventory stats & assignment, lead conversion, expense → P&L propagation, bulk action permissions, audit trail capture, global search, invoice print payloads, profile/password validation and the rate limiter.
+Uses Node's built-in test runner (63 tests) against the real Express app on an ephemeral port. Covers health, auth rejection, token enforcement, dashboard KPIs, role-based access control, the customer portal, invoice payments, inventory stats & assignment, lead conversion, expense → P&L propagation, bulk action permissions, audit trail capture, global search, invoice print payloads, profile/password validation and the rate limiter. New coverage: a real SMTP conversation against an in-process sink (dot-stuffing, RFC 2047 subjects, auth failures, fail-closed config), automation dry runs, grace periods, suspension/reconnection, payment-triggered reconnect and the email-based password reset. On the client, Vitest + Testing Library cover permissions, the UI kit, login, the customers list and the automation console (29 tests).
 
 Enterprise coverage: super-admin permissions, **tenant isolation**, permission gating on
 integrations/backups/security, password-reset lifecycle (single use + session revocation),
@@ -168,6 +168,8 @@ isp-arena/
 │   ├── db.js             # JSON persistence helpers
 │   ├── seed.js           # Demo data generator
 │   ├── api.test.js       # API test suite (31 tests)
+│   ├── automation.api.test.js  # automation + SMTP reset tests (12)
+│   ├── services/         # mailer + suspender (with 20 focused tests)
 │   ├── routes-enterprise.js # tenancy, IPAM, integrations, backups
 │   ├── tenancy.js        # roles, permissions, tenancy migration
 │   ├── bootstrap.js      # SQLite migrations + demo seeding
@@ -283,11 +285,14 @@ node server/cli.js integrity   # referential + SQLite integrity check
 |---|---|
 | MikroTik RouterOS API | **implemented** (real protocol) — requires a reachable router + credentials |
 | FreeRADIUS | **implemented** — tables provisioned; point `rlm_sql_sqlite` at the app DB |
-| SMTP / SMS / WhatsApp | config surface only — credentials not provided |
+| SMTP email | **implemented** (dependency-free client, live test/send) — requires credentials |
+| SMS / WhatsApp | config surface only — credentials not provided |
 | Payment gateways | internal ledger + portal payments; no gateway credentials supplied |
 | OLT / ONU / GPON | **not implemented** — no hardware/vendor access (see docs/OLT.md) |
 
 Nothing above is simulated: unconfigured integrations report that state instead of faking success.
+
+Automatic suspension/reconnection is implemented end-to-end: policy + grace period, RADIUS/MikroTik disable, audit log, background scheduler (`AUTOMATION_INTERVAL_MINUTES`), and automatic reconnection when a payment clears the balance.
 
 ## 📄 License
 

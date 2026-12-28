@@ -64,6 +64,19 @@ Errors: `{ "error": "human readable message" }` with `400` (validation), `401`
 | RADIUS | `GET/POST /radius/users`, `POST /radius/users/:username/toggle`, `DELETE /radius/users/:username`, `GET /radius/accounting` | `integrations.*` |
 | Backups | `GET /backups`, `POST /backups`, `POST /backups/:id/verify`, `POST /backups/:id/restore`, `DELETE /backups/:id`, `GET /backups/integrity` | `backups.view` / `backups.manage` |
 | Security | `GET /security/status`, `GET /security/sessions` | `security.view` |
+| SMTP | `PUT /integrations/smtp`, `POST /integrations/smtp/test`, `POST /integrations/smtp/send` | `integrations.manage` |
+| Automation | `GET /automation/status`, `GET /automation/history`, `PUT /automation/settings`, `POST /automation/run` | `billing.view` / `settings.manage` / `billing.update` |
+
+### Automation endpoints
+
+| Endpoint | Body | Behaviour |
+|---|---|---|
+| `GET /automation/status` | — | Current policy, candidates past grace, outstanding total, suspended count, last real run, SMTP readiness |
+| `PUT /automation/settings` | `{enabled, graceDays, disableRadius, disableMikrotik, notifyCustomer}` | Persists the policy; `graceDays` is clamped to ≥ 0 |
+| `POST /automation/run` | `{dryRun?: boolean}` | Runs one cycle. Dry runs change nothing; real runs update customer/subscription state, RADIUS and the suspension log |
+| `GET /automation/history?limit=50` | — | Newest-first suspension/reconnection audit entries |
+
+`PUT /invoices/:id/pay` now returns `autoReactivated: true` when the payment clears the balance of a suspended customer, and the service is re-enabled immediately. `POST /auth/forgot-password` sends a real reset email when SMTP is configured; the reset token is only returned in non-production environments when delivery did not happen.
 
 ## Examples
 

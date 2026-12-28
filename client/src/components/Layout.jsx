@@ -3,7 +3,7 @@ import { NavLink, useNavigate, Outlet, Link } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Wifi, ReceiptText, LifeBuoy, Network, Wrench, BarChart3, Settings,
   LogOut, Bell, Menu, X, ShieldCheck, Gauge, UserCog, Boxes, TrendingUp, Wallet, Search,
-  ScrollText, Command, Building2, Layers, PlugZap, ShieldAlert, Sun, Moon,
+  ScrollText, Command, Building2, Layers, PlugZap, ShieldAlert, Sun, Moon, Zap,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { hasPerm } from '../lib/perms';
@@ -27,6 +27,7 @@ const NAV = [
   { to: '/audit', label: 'Audit Trail', icon: ScrollText, roles: ['admin', 'manager'] },
   { to: '/tenants', label: 'Tenants & Branches', icon: Building2, roles: ['super_admin', 'admin', 'manager'], perm: 'tenants.view' },
   { to: '/ipam', label: 'IP Addresses', icon: Layers, roles: ['super_admin', 'admin', 'manager', 'technician'], perm: 'ipam.view' },
+  { to: '/automation', label: 'Automation', icon: Zap, roles: ['admin', 'manager', 'support'], perm: 'billing.view' },
   { to: '/integrations', label: 'Integrations', icon: PlugZap, roles: ['super_admin', 'admin', 'manager'], perm: 'integrations.view' },
   { to: '/security', label: 'Security & Backups', icon: ShieldAlert, roles: ['super_admin', 'admin', 'manager'], perm: 'security.view' },
   { to: '/users', label: 'Staff & Roles', icon: UserCog, roles: ['admin', 'super_admin'] },

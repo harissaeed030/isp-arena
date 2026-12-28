@@ -320,6 +320,16 @@ function buildSeed() {
     supportPhone: '0800-1234567',
     address: 'Office 12, Shahrah-e-Faisal, Karachi, Pakistan',
     maintenanceMode: false,
+    automation: { enabled: false, graceDays: 3, disableRadius: true, disableMikrotik: false, notifyCustomer: true },
+    integrations: {
+      mikrotik: { host: null, port: 8728, user: null, pass: null, useTLS: false },
+      radius: { enabled: false, dbHost: null, dbPort: 3306, dbName: 'radius', dbUser: null, dbPass: null },
+      smtp: { host: null, port: 587, secure: false, user: null, pass: null, from: null },
+      sms: { provider: null, apiKey: null, senderId: null },
+      whatsapp: { phoneId: null, token: null },
+      olt: { vendor: null, host: null, user: null, pass: null },
+      gateway: { provider: null, merchantId: null, apiKey: null },
+    },
   };
 
   const tenants = [
@@ -335,7 +345,7 @@ function buildSeed() {
     for (const rec of (eval(coll) || [])) { if (!rec.tenantId) rec.tenantId = 'tnt_default'; if (!rec.branchId) rec.branchId = 'brn_main'; }
   }
 
-  return { tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, reminders: [] };
+  return { tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, suspensionLog: [], reminders: [] };
 }
 
 if (require.main === module) {

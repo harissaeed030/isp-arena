@@ -11,11 +11,13 @@
     "dev:client": "npm --prefix client run dev",
     "build": "npm --prefix client run build",
     "start": "node server/index.js",
-    "test": "node --test server/api.test.js",
+    "test": "node --test server/*.test.js server/services/*.test.js",
     "seed": "node server/seed.js",
     "cli": "node server/cli.js",
     "migrate": "node server/cli.js migrate",
-    "backup": "node server/cli.js backup"
+    "backup": "node server/cli.js backup",
+    "test:client": "npm --prefix client test",
+    "test:all": "npm test && npm run test:client"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
