@@ -4,8 +4,24 @@ const path = require('path');
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'db.json');
 
+const REQUIRED_COLLECTIONS = [
+  'users', 'plans', 'customers', 'subscriptions', 'invoices', 'payments', 'tickets',
+  'nodes', 'jobs', 'notifications', 'usage', 'settings', 'expenses', 'leads',
+  'inventory', 'auditLog', 'reminders',
+];
+
 function ensureDir() {
   if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+}
+
+// Backfill collections added in later versions without touching existing data.
+function ensureShape(db) {
+  const missing = REQUIRED_COLLECTIONS.filter((k) => db[k] === undefined);
+  if (missing.length === 0) return false;
+  const { buildSeed } = require('./seed');
+  const defaults = buildSeed();
+  missing.forEach((key) => { db[key] = defaults[key]; });
+  return true;
 }
 
 function readDB() {
@@ -17,7 +33,9 @@ function readDB() {
     return seed;
   }
   try {
-    return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    if (ensureShape(db)) writeDB(db);
+    return db;
   } catch {
     const { buildSeed } = require('./seed');
     const seed = buildSeed();

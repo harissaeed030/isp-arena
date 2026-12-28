@@ -201,6 +201,114 @@ function buildSeed() {
     { id: uid('ntf'), title: 'New ticket: No connection', message: 'Critical ticket tkt_0002 opened.', type: 'ticket', read: false, date: new Date().toISOString() },
   ];
 
+  // ---------- expenses (6 months, for P&L) ----------
+  const EXPENSE_CATEGORIES = ['Bandwidth & Transit', 'Salaries', 'Office Rent', 'Electricity', 'Equipment', 'Marketing', 'Maintenance', 'Licenses & Fees'];
+  const expenses = [];
+  const baseMonthly = { 'Bandwidth & Transit': 950000, Salaries: 1450000, 'Office Rent': 320000, Electricity: 215000, Equipment: 380000, Marketing: 160000, Maintenance: 145000, 'Licenses & Fees': 90000 };
+  for (let m = 5; m >= 0; m--) {
+    EXPENSE_CATEGORIES.forEach((cat) => {
+      const variance = 0.85 + Math.random() * 0.3;
+      expenses.push({
+        id: uid('exp'),
+        category: cat,
+        description: `${cat} — ${monthKey(m)}`,
+        amount: Math.round((baseMonthly[cat] * variance) / 100) * 100,
+        date: `${monthKey(m)}-${String(rand(1, 27)).padStart(2, '0')}`,
+        month: monthKey(m),
+        method: pick(['Bank Transfer', 'Cash', 'Card']),
+        vendor: cat === 'Bandwidth & Transit' ? pick(['PTCL', 'Transworld', 'Cybernet']) : cat === 'Equipment' ? pick(['Huawei', 'TP-Link', 'MikroTik']) : 'Internal',
+        createdBy: 'usr_admin',
+      });
+    });
+  }
+
+  // ---------- sales leads ----------
+  const STAGES = ['new', 'contacted', 'survey', 'proposal', 'won', 'lost'];
+  const SOURCES = ['Website', 'Facebook', 'Referral', 'Walk-in', 'Call Center', 'Field Canvass'];
+  const leads = [];
+  for (let i = 0; i < 18; i++) {
+    const first = pick(FIRST); const last = pick(LAST);
+    const stage = i < 4 ? 'new' : i < 7 ? 'contacted' : i < 10 ? 'survey' : i < 12 ? 'proposal' : i < 15 ? 'won' : 'lost';
+    const plan = pick(plans);
+    leads.push({
+      id: `led_${String(i + 1).padStart(4, '0')}`,
+      name: `${first} ${last}`,
+      phone: `03${rand(0, 9)}${rand(10000000, 99999999)}`,
+      email: `${first.toLowerCase()}.${last.toLowerCase()}${i}@example.com`,
+      city: pick(CITIES),
+      area: pick(AREAS),
+      address: `${rand(1, 300)}, ${pick(AREAS)}`,
+      source: pick(SOURCES),
+      stage,
+      planId: plan.id,
+      value: plan.price,
+      owner: pick(['usr_manager', 'usr_support']),
+      notes: pick(['Interested in fiber', 'Needs static IP', 'Comparing providers', 'Wants business package', 'Requested survey', '']),
+      createdAt: daysAgo(rand(0, 45)),
+      updatedAt: daysAgo(rand(0, 5)),
+    });
+  }
+
+  // ---------- inventory ----------
+  const inventory = [];
+  const DEVICES = [
+    { name: 'TP-Link Archer C6 Router', category: 'Router', cost: 6500 },
+    { name: 'MikroTik hAP ax3', category: 'Router', cost: 18500 },
+    { name: 'Huawei HG8145X6 ONT', category: 'ONT', cost: 7800 },
+    { name: 'ZTE F6600 ONT', category: 'ONT', cost: 6900 },
+    { name: 'D-Link DIR-825 Router', category: 'Router', cost: 8200 },
+    { name: '8-Port Gigabit Switch', category: 'Switch', cost: 4200 },
+    { name: '1U Rackmount Server', category: 'Server', cost: 145000 },
+    { name: 'SFP+ 10G Module', category: 'Module', cost: 9500 },
+    { name: 'Fiber Patch Cord (SC/APC)', category: 'Cable', cost: 450 },
+    { name: 'CAT6 Drum 305m', category: 'Cable', cost: 18500 },
+    { name: 'OLT Chassis 8-Port GPON', category: 'OLT', cost: 480000 },
+    { name: 'UPS 1500VA', category: 'Power', cost: 21000 },
+  ];
+  DEVICES.forEach((d, i) => {
+    const total = rand(5, 60);
+    const assigned = rand(0, Math.floor(total * 0.7));
+    inventory.push({
+      id: `itm_${String(i + 1).padStart(3, '0')}`,
+      name: d.name,
+      category: d.category,
+      sku: `ISP-${d.category.slice(0, 3).toUpperCase()}-${1000 + i}`,
+      total,
+      assigned,
+      inStock: total - assigned,
+      cost: d.cost,
+      location: pick(['Central Warehouse Karachi', 'Lahore Store', 'Islamabad Store', 'Technician Van']),
+      supplier: pick(['Huawei', 'TP-Link', 'MikroTik', 'ZTE', 'Local Vendor']),
+      reorderLevel: Math.max(3, Math.floor(total * 0.2)),
+      updatedAt: daysAgo(rand(0, 20)),
+    });
+  });
+
+  // ---------- audit log ----------
+  const auditLog = [];
+  const audits = [
+    ['usr_admin', 'System Administrator', 'admin', 'Generated invoices', 'POST', '/invoices/generate'],
+    ['usr_manager', 'Sara Malik', 'manager', 'Recorded invoice payment', 'PUT', '/invoices/inv_0001_m0/pay'],
+    ['usr_support', 'Bilal Ahmed', 'support', 'Replied to ticket', 'POST', '/tickets/tkt_0002/message'],
+    ['usrtech', 'Usman Tariq', 'technician', 'Updated field job', 'PUT', '/jobs/job_0002'],
+    ['usr_admin', 'System Administrator', 'admin', 'Updated settings', 'PUT', '/settings'],
+    ['usr_manager', 'Sara Malik', 'manager', 'Created plan', 'POST', '/plans'],
+    ['usr_support', 'Bilal Ahmed', 'support', 'Created customer', 'POST', '/customers'],
+    ['usr_admin', 'System Administrator', 'admin', 'Added network node', 'POST', '/network/nodes'],
+    ['usr_manager', 'Sara Malik', 'manager', 'Converted lead to customer', 'POST', '/leads/led_0013/convert'],
+    ['usr_admin', 'System Administrator', 'admin', 'Created staff user', 'POST', '/users'],
+  ];
+  for (let i = 0; i < 24; i++) {
+    const a = audits[i % audits.length];
+    auditLog.push({
+      id: uid('aud'),
+      at: new Date(Date.now() - rand(5, 3000) * 60_000).toISOString(),
+      userId: a[0], userName: a[1], role: a[2], action: a[3], method: a[4], path: a[5],
+      status: 200, ip: `10.0.${rand(0, 5)}.${rand(2, 250)}`,
+    });
+  }
+  auditLog.sort((a, b) => b.at.localeCompare(a.at));
+
   const settings = {
     companyName: 'ISP Arena Pvt Ltd',
     tagline: 'Fast. Reliable. Connected.',
@@ -213,7 +321,7 @@ function buildSeed() {
     maintenanceMode: false,
   };
 
-  return { users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings };
+  return { users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, reminders: [] };
 }
 
 if (require.main === module) {

@@ -3,9 +3,15 @@ const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
 const routes = require('./routes');
+const { securityHeaders, apiLimiter } = require('./middleware/security');
+const { auditLog } = require('./middleware/audit');
 
 function createApp() {
   const app = express();
+  app.set('trust proxy', true);
+  app.disable('x-powered-by');
+
+  app.use(securityHeaders);
   app.use(cors());
   app.use(express.json({ limit: '1mb' }));
 
@@ -19,6 +25,8 @@ function createApp() {
     next();
   });
 
+  app.use('/api', apiLimiter);
+  app.use('/api', auditLog);
   app.use('/api', routes);
 
   const clientDist = path.join(__dirname, '..', 'client', 'dist');

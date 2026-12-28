@@ -17,6 +17,12 @@ import Reports from './pages/Reports';
 import Users from './pages/Users';
 import Settings from './pages/Settings';
 import Portal from './pages/Portal';
+import Leads from './pages/Leads';
+import Inventory from './pages/Inventory';
+import Finance from './pages/Finance';
+import AuditLog from './pages/AuditLog';
+import Profile from './pages/Profile';
+import InvoicePrint from './pages/InvoicePrint';
 
 function Protected({ children, roles }) {
   const { user, loading } = useAuth();
@@ -41,6 +47,7 @@ export default function App() {
     <Routes>
       <Route path="/login" element={user ? <Navigate to={user.role === 'customer' ? '/portal' : '/'} replace /> : <Login />} />
       <Route path="/portal" element={<PortalRoute />} />
+      <Route path="/billing/invoice/:id" element={<Protected><InvoicePrint /></Protected>} />
       <Route element={<Protected><Layout /></Protected>}>
         <Route index element={<Dashboard />} />
         <Route path="/customers" element={<Customers />} />
@@ -54,6 +61,11 @@ export default function App() {
         <Route path="/reports" element={<Protected roles={['admin', 'manager']}><Reports /></Protected>} />
         <Route path="/users" element={<Protected roles={['admin']}><Users /></Protected>} />
         <Route path="/settings" element={<Protected roles={['admin', 'manager']}><Settings /></Protected>} />
+        <Route path="/leads" element={<Protected roles={['admin', 'manager', 'support']}><Leads /></Protected>} />
+        <Route path="/inventory" element={<Protected roles={['admin', 'manager', 'technician']}><Inventory /></Protected>} />
+        <Route path="/finance" element={<Protected roles={['admin', 'manager']}><Finance /></Protected>} />
+        <Route path="/audit" element={<Protected roles={['admin', 'manager']}><AuditLog /></Protected>} />
+        <Route path="/profile" element={<Profile />} />
       </Route>
       <Route path="*" element={<Navigate to={user ? (user.role === 'customer' ? '/portal' : '/') : '/login'} replace />} />
     </Routes>

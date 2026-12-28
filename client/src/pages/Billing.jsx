@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Zap, Plus, Download, CheckCircle2, Search } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Zap, Plus, Download, CheckCircle2, Search, Printer, BellRing } from 'lucide-react';
 import { api, money, fmtDate } from '../lib/api';
 import { Badge, Card, EmptyState, Field, Input, Modal, Pagination, SearchBar, Select, Spinner, SectionTitle, StatCard } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -42,6 +43,15 @@ export default function Billing() {
     } catch (e) { setErr(e.message); } finally { setBusy(false); }
   };
 
+  const sendReminders = async () => {
+    if (!confirm('Send payment reminders to all overdue invoices?')) return;
+    try {
+      const r = await api.post('/invoices/remind', {});
+      alert(`Sent ${r.sent} ${r.channel.toUpperCase()} reminder(s).`);
+      loadInvoices();
+    } catch (e) { setErr(e.message); }
+  };
+
   const openPay = (inv) => { setPayForm({ amount: String(inv.amount - (inv.paidAmount || 0)), method: 'Cash' }); setPayModal(inv); };
   const submitPay = async () => {
     try {
@@ -70,6 +80,7 @@ export default function Billing() {
         action={
           <div className="flex gap-2">
             <button className="btn-ghost btn-sm" onClick={exportCsv}><Download size={14} /> Export</button>
+            {clickable && <button className="btn-ghost btn-sm" onClick={sendReminders}><BellRing size={14} /> Remind overdue</button>}
             {canManage && <button className="btn-primary btn-sm" onClick={() => setGenOpen(true)}><Zap size={14} /> Generate invoices</button>}
           </div>
         }
@@ -120,8 +131,11 @@ export default function Billing() {
                         <td className="td font-semibold">{money(i.amount)}</td>
                         <td className="td text-emerald-700">{money(i.paidAmount)}</td>
                         <td className="td"><Badge tone={i.status}>{i.status}</Badge></td>
-                        <td className="td text-right">
-                          {clickable && i.status !== 'paid' && <button className="btn-ghost btn-sm" onClick={() => openPay(i)}>Record payment</button>}
+                        <td className="td">
+                          <div className="flex items-center justify-end gap-1">
+                            <Link to={`/billing/invoice/${i.id}`} className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100" title="Print / PDF"><Printer size={15} /></Link>
+                            {clickable && i.status !== 'paid' && <button className="btn-ghost btn-sm" onClick={() => openPay(i)}>Record payment</button>}
+                          </div>
                         </td>
                       </tr>
                     ))}
