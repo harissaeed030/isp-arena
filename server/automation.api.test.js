@@ -186,7 +186,7 @@ test('forgot-password sends a real reset email and withholds the token', async (
   const admin = await token('admin@isparena.com', 'admin123');
   try {
     const cfg = await call('PUT', '/integrations/smtp', admin, {
-      host: '127.0.0.1', port: sink.port, user: 'isp', pass: 'secret', from: 'billing@isparena.com',
+      host: '127.0.0.1', port: sink.port, user: 'isp', pass: 'secret', from: 'billing@isparena.com', allowInsecureAuth: true,
     });
     assert.equal(cfg.status, 200);
 

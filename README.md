@@ -102,6 +102,18 @@ Built with **React + Vite + Tailwind CSS** on the front, **Node.js + Express (JW
 
 ---
 
+## 📦 Deploy
+
+Production deployment (Docker Compose or systemd + nginx) is documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md):
+
+```bash
+npm run build && npm run preflight
+docker compose up -d --build     # or: sudo systemctl start isp-arena
+```
+
+`npm run preflight` refuses to pass with default demo passwords, pending migrations,
+a missing build or a short `JWT_SECRET`.
+
 ## 🚀 Quick start
 
 Requires **Node.js 18+**.
@@ -260,6 +272,7 @@ node server/cli.js backups     # list snapshots
 node server/cli.js verify <id> # checksum + content verification
 node server/cli.js restore <id># restore (takes a safety snapshot first)
 node server/cli.js integrity   # referential + SQLite integrity check
+node server/cli.js preflight   # production readiness (secrets, build, demo passwords)
 ```
 
 ## 📚 Documentation
@@ -269,6 +282,7 @@ node server/cli.js integrity   # referential + SQLite integrity check
 | [Installation](docs/INSTALLATION.md) | requirements, setup, first run |
 | [Development](docs/DEVELOPMENT.md) | architecture, adding modules, permissions |
 | [Production](docs/PRODUCTION.md) | env vars, systemd, nginx, monitoring, upgrades |
+| [Deployment](docs/DEPLOYMENT.md) | Docker, systemd, nginx, preflight, rollback |
 | [Database](docs/DATABASE.md) | schema, migrations, transactions, Postgres roadmap |
 | [API](docs/API.md) | every endpoint, permissions, examples |
 | [MikroTik](docs/MIKROTIK.md) | router prep, config, protocol notes |

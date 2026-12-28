@@ -2,7 +2,7 @@ const express = require('express');
 const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
 const { signToken, authRequired, requireRole } = require('./middleware/auth');
-const { loginLimiter } = require('./middleware/security');
+const { loginLimiter, loginEmailLimiter } = require('./middleware/security');
 const { permissionsFor, scopeFor, inScope } = require('./tenancy');
 const suspender = require('./services/suspender');
 const mailer = require('./services/mailer');
@@ -33,12 +33,20 @@ function enrichCustomer(db, c) {
 }
 
 // ---------- auth ----------
-router.post('/auth/login', loginLimiter, (req, res) => {
+// Bcrypt hash used to keep unknown-email login attempts as slow as real ones,
+// so response timing does not reveal whether an account exists.
+const DUMMY_PASSWORD_HASH = bcrypt.hashSync('isp-arena-timing-guard', 10);
+
+router.post('/auth/login', loginLimiter, loginEmailLimiter, (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required.' });
   const db = readDB();
   const user = db.users.find((u) => u.email.toLowerCase() === String(email).toLowerCase());
-  if (!user || !bcrypt.compareSync(password, user.password)) return res.status(401).json({ error: 'Invalid email or password.' });
+  if (!user) {
+    bcrypt.compareSync(String(password), DUMMY_PASSWORD_HASH);
+    return res.status(401).json({ error: 'Invalid email or password.' });
+  }
+  if (!bcrypt.compareSync(password, user.password)) return res.status(401).json({ error: 'Invalid email or password.' });
   if (user.active === false) return res.status(403).json({ error: 'Account disabled. Contact admin.' });
   const token = signToken(user);
   try {
@@ -860,57 +868,75 @@ router.get('/invoices/:id', authRequired, (req, res) => {
 
 router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 'support'), async (req, res) => {
   const { ids, channel = 'sms' } = req.body || {};
-  const dbForMail = readDB();
-  const smtp = dbForMail.settings?.integrations?.smtp;
-  const result = updateDB((db) => {
-    db.reminders = db.reminders || [];
-    const targets = Array.isArray(ids) && ids.length
-      ? db.invoices.filter((i) => ids.includes(i.id))
-      : db.invoices.filter((i) => i.status === 'overdue');
-    let sent = 0;
-    targets.forEach((inv) => {
-      if (inv.status === 'paid') return;
-      const customer = db.customers.find((c) => c.id === inv.customerId);
-      const due = inv.amount - (inv.paidAmount || 0);
-      db.reminders.push({
-        id: uid('rmd'), invoiceId: inv.id, customerId: inv.customerId, channel,
-        amount: due, sentAt: new Date().toISOString(), sentBy: req.user.id,
-        message: `Dear ${customer?.name || 'customer'}, your invoice ${inv.id} of Rs ${due} is overdue. Please pay to avoid disconnection.`,
-      });
-      if (db.notifications.length < 200) {
-        db.notifications.unshift({ id: uid('ntf'), title: `Reminder sent to ${customer?.name || 'customer'}`, message: `${channel.toUpperCase()} reminder for invoice ${inv.id} (${inv.month}).`, type: 'billing', read: false, date: new Date().toISOString() });
-      }
-      sent++;
-    });
-    return { sent, channel };
-  });
+  const db = readDB();
+  const smtp = db.settings?.integrations?.smtp;
+  const wanted = Array.isArray(ids) && ids.length ? ids : null;
+  const targets = (wanted ? db.invoices.filter((i) => wanted.includes(i.id)) : db.invoices.filter((i) => i.status === 'overdue'))
+    .filter((i) => i.status !== 'paid');
 
-  // Attempt real email delivery when SMTP is configured; report per-message outcome honestly.
-  const delivery = { attempted: 0, delivered: 0, failed: [] };
+  // Bounded delivery: never hold an HTTP request open for N × SMTP timeout.
+  const MAX_EMAILS = 25;
+  const CONCURRENCY = 3;
+  const emailResult = { attempted: 0, delivered: 0, failed: [], skipped: 0 };
+  const outcomes = new Map();
+
   if (smtp?.host) {
-    const targetIds = Array.isArray(ids) && ids.length
-      ? ids
-      : dbForMail.invoices.filter((i) => i.status === 'overdue').map((i) => i.id);
-    for (const invId of targetIds) {
-      const inv = dbForMail.invoices.find((i) => i.id === invId);
-      if (!inv || inv.status === 'paid') continue;
-      const customer = dbForMail.customers.find((c) => c.id === inv.customerId);
-      if (!customer?.email) continue;
-      delivery.attempted++;
-      try {
-        await mailer.send(smtp, {
-          to: customer.email,
-          subject: `Payment reminder — invoice ${inv.id}`,
-          text: `Dear ${customer.name},\n\nInvoice ${inv.id} for ${inv.month} is overdue. Outstanding: ${inv.amount - (inv.paidAmount || 0)}.\nPlease settle to avoid service suspension.\n\n${dbForMail.settings.companyName}`,
-        });
-        delivery.delivered++;
-      } catch (err) {
-        delivery.failed.push({ invoiceId: inv.id, error: err.message, stage: err.stage });
+    const queue = targets.filter((inv) => db.customers.find((c) => c.id === inv.customerId)?.email).slice(0, MAX_EMAILS);
+    emailResult.skipped = targets.length - queue.length;
+    let cursor = 0;
+    const worker = async () => {
+      while (cursor < queue.length) {
+        const inv = queue[cursor++];
+        const customer = db.customers.find((c) => c.id === inv.customerId);
+        emailResult.attempted += 1;
+        try {
+          await mailer.send({ ...smtp, timeout: Math.min(Number(smtp.timeout || 10000), 8000) }, {
+            to: customer.email,
+            subject: `Payment reminder — invoice ${inv.id}`,
+            text: `Dear ${customer.name},\n\nInvoice ${inv.id} for ${inv.month} is overdue. Outstanding: ${inv.amount - (inv.paidAmount || 0)}.\nPlease settle to avoid service suspension.\n\n${db.settings.companyName}`,
+          });
+          emailResult.delivered += 1;
+          outcomes.set(inv.id, 'email-sent');
+        } catch (err) {
+          emailResult.failed.push({ invoiceId: inv.id, error: err.message, stage: err.stage });
+          outcomes.set(inv.id, 'email-failed');
+        }
       }
-    }
+    };
+    await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
   }
 
-  res.json({ ...result, email: delivery });
+  const result = updateDB((d) => {
+    d.reminders = d.reminders || [];
+    let logged = 0;
+    targets.forEach((inv) => {
+      const customer = d.customers.find((c) => c.id === inv.customerId);
+      const due = inv.amount - (inv.paidAmount || 0);
+      d.reminders.push({
+        id: uid('rmd'), invoiceId: inv.id, customerId: inv.customerId, channel,
+        amount: due, sentAt: new Date().toISOString(), sentBy: req.user.id,
+        // `logged` means the reminder is recorded internally; only email can claim delivery.
+        delivery: outcomes.get(inv.id) || (channel === 'email' ? 'email-not-attempted' : 'logged'),
+        message: `Dear ${customer?.name || 'customer'}, your invoice ${inv.id} of Rs ${due} is overdue. Please pay to avoid disconnection.`,
+      });
+      if (d.notifications.length < 200) {
+        const via = channel.toUpperCase();
+        const delivery = outcomes.get(inv.id);
+        d.notifications.unshift({
+          id: uid('ntf'),
+          title: `Reminder ${delivery === 'email-sent' ? 'emailed' : 'recorded'} for ${customer?.name || 'customer'}`,
+          message: delivery === 'email-failed'
+            ? `Email failed for invoice ${inv.id} (${inv.month}) — see reminder log.`
+            : `${via} reminder for invoice ${inv.id} (${inv.month}).`,
+          type: 'billing', read: false, date: new Date().toISOString(),
+        });
+      }
+      logged += 1;
+    });
+    return { sent: logged, channel };
+  });
+
+  res.json({ ...result, email: emailResult });
 });
 
 router.get('/reminders', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {

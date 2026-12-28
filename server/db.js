@@ -1,9 +1,11 @@
 const fs = require('fs');
 const path = require('path');
 
-// ISP_DB_FILE lets tests and operators point the JSON store at another path.
-const DB_FILE = process.env.ISP_DB_FILE || path.join(__dirname, 'data', 'db.json');
-const DATA_DIR = path.dirname(DB_FILE);
+// ISP_DATA_DIR moves the whole data directory; ISP_DB_FILE overrides just the JSON file.
+const DATA_DIR = process.env.ISP_DB_FILE
+  ? path.dirname(process.env.ISP_DB_FILE)
+  : (process.env.ISP_DATA_DIR || path.join(__dirname, 'data'));
+const DB_FILE = process.env.ISP_DB_FILE || path.join(DATA_DIR, 'db.json');
 
 const REQUIRED_COLLECTIONS = [
   'users', 'plans', 'customers', 'subscriptions', 'invoices', 'payments', 'tickets',

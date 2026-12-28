@@ -47,7 +47,29 @@
 - No `X-Frame-Options`/`frame-ancestors` on purpose, so the app can be embedded in the preview
   iframe; when self-hosting, add `X-Frame-Options: DENY` at the reverse proxy.
 - TLS is terminated by the reverse proxy (see PRODUCTION.md); set HSTS there.
-- `trust proxy` is enabled so rate limiting sees real client IPs behind a proxy.
+- `TRUST_PROXY` is a **hop count**, not `true`: the app trusts exactly one proxy by default in
+  production so clients cannot spoof `X-Forwarded-For` to dodge the IP limiter. Directly exposed
+  deployments must set `TRUST_PROXY=false` (the proxy-append variants are covered by tests).
+- `CORS_ORIGINS` is empty by default in production: the SPA is same-origin, so no cross-origin
+  browser can call the API unless an operator allowlists it explicitly.
+- Malformed JSON returns `400`, oversized bodies `413`, unknown API paths a JSON `404` — errors
+  never leak stack traces.
+- SMTP refuses to send credentials over an unencrypted channel unless `allowInsecureAuth` is set
+  on purpose, upgrades with STARTTLS when advertised, and verifies certificates unless the
+  operator opts into `allowSelfSigned`.
+
+## Login abuse controls
+
+- Two independent limiters: per source IP + account (8 attempts / 10 min) and per account across
+  **all** IPs (20 attempts / 10 min), so rotating proxies cannot brute-force a single user.
+- Unknown emails still run a bcrypt comparison against a decoy hash, so response timing does not
+  reveal whether an account exists.
+
+## Suspension safety
+
+Automated suspension marks `customer.suspensionSource = "automation"`. Only those customers are
+reconnected automatically (by payments or the cycle); a manual suspension for fraud or a legal
+hold is never lifted by an incoming payment.
 
 ## Secrets
 

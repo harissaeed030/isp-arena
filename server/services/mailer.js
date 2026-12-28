@@ -1,9 +1,15 @@
 /**
  * Minimal, dependency-free SMTP client.
  *
- * Implements the real protocol (EHLO → AUTH LOGIN/PLAIN → MAIL FROM → RCPT TO → DATA → QUIT)
+ * Implements the real protocol (EHLO → STARTTLS → AUTH LOGIN → MAIL → RCPT → DATA → QUIT)
  * and reports genuine errors with the failing stage. When SMTP is not configured it fails
  * closed instead of pretending a message was sent.
+ *
+ * Delivery safety:
+ *  - port 465 (`secure: true`) uses implicit TLS;
+ *  - port 587 upgrades with STARTTLS when the server advertises it;
+ *  - credentials are never sent in plaintext unless `allowInsecureAuth` is explicitly set;
+ *  - certificates are verified unless `allowSelfSigned` is explicitly set.
  */
 const net = require('net');
 const tls = require('tls');
@@ -18,32 +24,64 @@ class SmtpError extends Error {
   }
 }
 
-function readResponse(socket, timeout) {
-  return new Promise((resolve, reject) => {
-    let buffer = '';
-    const onData = (chunk) => {
-      buffer += chunk.toString('utf8');
-      // SMTP multi-line: "250-first\r\n250 last\r\n"
-      const lines = buffer.split('\r\n').filter(Boolean);
-      const last = lines[lines.length - 1] || '';
-      if (/^\d{3} /.test(last)) {
-        cleanup();
-        resolve({ code: Number(last.slice(0, 3)), text: buffer.trim() });
+/**
+ * Buffered line reader for an SMTP conversation. One reader per socket; survives the
+ * STARTTLS upgrade by being re-created against the TLS socket.
+ */
+function createReader(socket) {
+  let buffer = '';
+  let pending = null;
+  let closed = null;
+
+  const settle = (ok, value) => {
+    if (!pending) return;
+    const { resolve, reject, timer } = pending;
+    pending = null;
+    clearTimeout(timer);
+    ok ? resolve(value) : reject(value);
+  };
+
+  const onData = (chunk) => {
+    buffer += chunk.toString('utf8');
+    const lines = buffer.split('\r\n');
+    buffer = lines.pop();
+    const last = lines[lines.length - 1] || '';
+    if (/^\d{3} /.test(last)) settle(true, { code: Number(last.slice(0, 3)), text: lines.join('\r\n').trim() });
+  };
+  const onError = (err) => { closed = closed || new SmtpError(err.message, { stage: 'read' }); settle(false, closed); };
+  const onClose = () => { closed = closed || new SmtpError('SMTP connection closed unexpectedly.', { stage: 'read' }); settle(false, closed); };
+  socket.on('data', onData);
+  socket.on('error', onError);
+  socket.on('close', onClose);
+
+  return {
+    read(timeout = 10_000, stage = 'read') {
+      if (closed) return Promise.reject(closed);
+      // complete response already buffered?
+      const buffered = buffer.split('\r\n');
+      const bufferedLast = buffered[buffered.length - 1] || '';
+      if (/^\d{3} /.test(bufferedLast) && buffered.length > 1) {
+        buffer = '';
+        return Promise.resolve({ code: Number(bufferedLast.slice(0, 3)), text: buffered.join('\r\n').trim() });
       }
-    };
-    const timer = setTimeout(() => { cleanup(); reject(new SmtpError(`SMTP timeout waiting for response`, { stage: 'read' })); }, timeout);
-    function cleanup() {
-      clearTimeout(timer);
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => settle(false, new SmtpError(`SMTP timeout waiting for response (${stage}).`, { stage: 'read' })), timeout);
+        pending = { resolve, reject, timer };
+      });
+    },
+    detach() {
       socket.off('data', onData);
-    }
-    socket.on('data', onData);
-    socket.once('error', (err) => { cleanup(); reject(new SmtpError(err.message, { stage: 'read' })); });
-  });
+      socket.off('error', onError);
+      socket.off('close', onClose);
+      closed = closed || new SmtpError('SMTP reader detached.', { stage: 'read' });
+      settle(false, closed);
+    },
+  };
 }
 
-async function command(socket, line, timeout, stage) {
+async function command(socket, reader, line, timeout, stage) {
   socket.write(`${line}\r\n`);
-  const res = await readResponse(socket, timeout);
+  const res = await reader.read(timeout, stage);
   if (res.code >= 400) throw new SmtpError(`SMTP ${res.code} at ${stage}: ${res.text}`, { stage, code: res.code });
   return res;
 }
@@ -94,50 +132,118 @@ function buildMessage({ from, to, subject, text, html, replyTo }) {
   return `${headers.join('\r\n')}\r\n\r\n${dotStuff(text || '')}`;
 }
 
+function connect(config, timeout) {
+  return new Promise((resolve, reject) => {
+    const opts = { host: config.host, port: Number(config.port || 587) };
+    const rejectUnauthorized = config.allowSelfSigned ? false : true;
+    const socket = config.secure
+      ? tls.connect({ ...opts, rejectUnauthorized, servername: config.host })
+      : net.connect(opts);
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      socket.off('error', onError);
+      fn(value);
+    };
+    const onError = (err) => {
+      socket.destroy();
+      finish(reject, new SmtpError(`Cannot reach SMTP ${config.host}:${opts.port} — ${err.message}`, { stage: 'connect' }));
+    };
+    const timer = setTimeout(() => {
+      socket.destroy();
+      finish(reject, new SmtpError(`SMTP connect timeout to ${config.host}:${opts.port}`, { stage: 'connect' }));
+    }, timeout);
+
+    socket.once('error', onError);
+    socket.once(config.secure ? 'secureConnect' : 'connect', () => finish(resolve, socket));
+  });
+}
+
+function upgradeToTls(socket, reader, config, timeout) {
+  return new Promise((resolve, reject) => {
+    reader.detach();
+    const tlsSocket = tls.connect({
+      socket,
+      servername: config.host,
+      rejectUnauthorized: config.allowSelfSigned ? false : true,
+    });
+    let settled = false;
+    const finish = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      tlsSocket.off('error', onError);
+      fn(value);
+    };
+    const onError = (err) => {
+      tlsSocket.destroy();
+      finish(reject, new SmtpError(`STARTTLS handshake failed — ${err.message}`, { stage: 'starttls' }));
+    };
+    const timer = setTimeout(() => {
+      tlsSocket.destroy();
+      finish(reject, new SmtpError('STARTTLS handshake timed out.', { stage: 'starttls' }));
+    }, timeout);
+    tlsSocket.once('error', onError);
+    tlsSocket.once('secureConnect', () => finish(resolve, tlsSocket));
+  });
+}
+
 async function send(config, { to, subject, text, html, replyTo }) {
   if (!config?.host) throw new SmtpError('SMTP is not configured. Set host/port/from in Integrations.', { stage: 'config' });
   if (!to || !subject) throw new SmtpError('to and subject are required.', { stage: 'validation' });
   const from = config.from || config.user;
   if (!from) throw new SmtpError('SMTP "from" address is not configured.', { stage: 'config' });
 
-  const port = Number(config.port || 587);
   const timeout = Number(config.timeout || 10000);
   const started = Date.now();
   let socket;
+  let reader;
 
   try {
-    socket = await new Promise((resolve, reject) => {
-      const opts = { host: config.host, port };
-      const s = config.secure ? tls.connect({ ...opts, rejectUnauthorized: config.rejectUnauthorized !== false }) : net.connect(opts);
-      const onReady = () => resolve(s);
-      s.once(config.secure ? 'secureConnect' : 'connect', onReady);
-      s.once('error', (err) => reject(new SmtpError(`Cannot reach SMTP ${config.host}:${port} — ${err.message}`, { stage: 'connect' })));
-      setTimeout(() => reject(new SmtpError(`SMTP connect timeout to ${config.host}:${port}`, { stage: 'connect' })), timeout);
-    });
+    socket = await connect(config, timeout);
+    reader = createReader(socket);
 
-    let res = await readResponse(socket, timeout);
+    let res = await reader.read(timeout, 'greeting');
     if (res.code !== 220) throw new SmtpError(`Unexpected greeting: ${res.text}`, { stage: 'greeting', code: res.code });
 
-    res = await command(socket, `EHLO isp-arena.local`, timeout, 'ehlo');
-    const supportsAuth = /AUTH/i.test(res.text);
+    res = await command(socket, reader, 'EHLO isp-arena.local', timeout, 'ehlo');
+    let supportsAuth = /AUTH/i.test(res.text);
+    const offersStartTls = /STARTTLS/i.test(res.text);
 
-    if (config.user && config.pass) {
-      if (!supportsAuth) throw new SmtpError('Server does not advertise AUTH but credentials were supplied.', { stage: 'ehlo' });
-      await command(socket, 'AUTH LOGIN', timeout, 'auth');
-      await command(socket, Buffer.from(config.user).toString('base64'), timeout, 'auth-user');
-      await command(socket, Buffer.from(config.pass).toString('base64'), timeout, 'auth-pass');
+    if (!config.secure && offersStartTls) {
+      await command(socket, reader, 'STARTTLS', timeout, 'starttls');
+      socket = await upgradeToTls(socket, reader, config, timeout);
+      reader = createReader(socket);
+      res = await command(socket, reader, 'EHLO isp-arena.local', timeout, 'ehlo');
+      supportsAuth = /AUTH/i.test(res.text);
     }
 
-    await command(socket, `MAIL FROM:<${from}>`, timeout, 'mail-from');
-    await command(socket, `RCPT TO:<${to}>`, timeout, 'rcpt-to');
-    await command(socket, 'DATA', timeout, 'data');
+    if (config.user && config.pass) {
+      if (!config.secure && !offersStartTls && !config.allowInsecureAuth) {
+        throw new SmtpError(
+          'Server does not offer STARTTLS; refusing to send credentials in plaintext. Use port 465 or set allowInsecureAuth only on a trusted network.',
+          { stage: 'tls' },
+        );
+      }
+      if (!supportsAuth) throw new SmtpError('Server does not advertise AUTH but credentials were supplied.', { stage: 'ehlo' });
+      await command(socket, reader, 'AUTH LOGIN', timeout, 'auth');
+      await command(socket, reader, Buffer.from(config.user).toString('base64'), timeout, 'auth-user');
+      await command(socket, reader, Buffer.from(config.pass).toString('base64'), timeout, 'auth-pass');
+    }
+
+    await command(socket, reader, `MAIL FROM:<${from}>`, timeout, 'mail-from');
+    await command(socket, reader, `RCPT TO:<${to}>`, timeout, 'rcpt-to');
+    await command(socket, reader, 'DATA', timeout, 'data');
     socket.write(`${buildMessage({ from, to, subject, text, html, replyTo })}\r\n.\r\n`);
-    const done = await readResponse(socket, timeout);
+    const done = await reader.read(timeout, 'data');
     if (done.code !== 250) throw new SmtpError(`Message rejected: ${done.text}`, { stage: 'data', code: done.code });
 
     socket.write('QUIT\r\n');
     socket.end();
-    return { ok: true, to, subject, latencyMs: Date.now() - started };
+    reader.detach();
+    return { ok: true, to, subject, encrypted: Boolean(config.secure || offersStartTls), latencyMs: Date.now() - started };
   } catch (err) {
     if (socket) socket.destroy();
     if (err instanceof SmtpError) throw err;
@@ -145,24 +251,34 @@ async function send(config, { to, subject, text, html, replyTo }) {
   }
 }
 
-/** Verify configuration with EHLO/STARTTLS-free probe; returns honest result. */
+/** Verify configuration with a real connection; returns an honest result. */
 async function verify(config, timeout = 5000) {
   if (!config?.host) return { ok: false, stage: 'config', error: 'SMTP is not configured.' };
   let socket;
+  let reader;
   try {
-    socket = await new Promise((resolve, reject) => {
-      const s = config.secure
-        ? tls.connect({ host: config.host, port: Number(config.port || 587), rejectUnauthorized: false })
-        : net.connect({ host: config.host, port: Number(config.port || 587) });
-      s.once(config.secure ? 'secureConnect' : 'connect', () => resolve(s));
-      s.once('error', (err) => reject(err));
-      setTimeout(() => reject(new Error('timeout')), timeout);
-    });
-    const greet = await readResponse(socket, timeout);
-    const ehlo = await command(socket, 'EHLO isp-arena.local', timeout, 'ehlo');
+    socket = await connect(config, timeout);
+    reader = createReader(socket);
+    const greet = await reader.read(timeout, 'greeting');
+    if (greet.code !== 220) return { ok: false, stage: 'greeting', error: `Unexpected greeting: ${greet.text}` };
+    let ehlo = await command(socket, reader, 'EHLO isp-arena.local', timeout, 'ehlo');
+    let starttls = /STARTTLS/i.test(ehlo.text);
+    if (!config.secure && starttls) {
+      await command(socket, reader, 'STARTTLS', timeout, 'starttls');
+      socket = await upgradeToTls(socket, reader, config, timeout);
+      reader = createReader(socket);
+      ehlo = await command(socket, reader, 'EHLO isp-arena.local', timeout, 'ehlo');
+    }
     socket.write('QUIT\r\n');
     socket.end();
-    return { ok: true, greeting: greet.text.split('\r\n')[0], auth: /AUTH/i.test(ehlo.text) };
+    reader.detach();
+    return {
+      ok: true,
+      greeting: greet.text.split('\r\n')[0],
+      auth: /AUTH/i.test(ehlo.text),
+      starttls,
+      encrypted: Boolean(config.secure || starttls),
+    };
   } catch (err) {
     if (socket) socket.destroy();
     return { ok: false, stage: err.stage || 'connect', error: err.message };

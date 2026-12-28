@@ -1,0 +1,33 @@
+[Unit]
+Description=ISP Arena — ISP management platform
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=isp
+Group=isp
+WorkingDirectory=/opt/isp-arena
+EnvironmentFile=/etc/isp-arena.env
+ExecStart=/usr/bin/node server/index.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=15
+KillSignal=SIGTERM
+
+# Hardening: the process only needs to write its data directory
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/isp-arena
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=true
+MemoryMax=1G
+LimitNOFILE=65535
+
+[Install]
+WantedBy=multi-user.target

@@ -23,7 +23,7 @@ export default function Integrations() {
   const [radModal, setRadModal] = useState(false);
   const [radForm, setRadForm] = useState({ username: '', password: '', profile: 'Home-20M', rateLimit: '20M/10M', staticIp: '' });
   const [acct, setAcct] = useState(null);
-  const [smtpForm, setSmtpForm] = useState({ host: '', port: 587, secure: false, user: '', pass: '', from: '' });
+  const [smtpForm, setSmtpForm] = useState({ host: '', port: 587, secure: false, user: '', pass: '', from: '', allowInsecureAuth: false, allowSelfSigned: false });
   const [smtpTest, setSmtpTest] = useState(null);
   const [smtpBusy, setSmtpBusy] = useState(false);
   const [mailTo, setMailTo] = useState('');
@@ -43,6 +43,7 @@ export default function Integrations() {
     api.get('/integrations').then((d) => setSmtpForm((f) => ({
       host: d.smtp.host || '', port: d.smtp.port || 587, secure: Boolean(d.smtp.secure),
       user: d.smtp.user || '', pass: '', from: d.smtp.from || '',
+      allowInsecureAuth: Boolean(d.smtp.allowInsecureAuth), allowSelfSigned: Boolean(d.smtp.allowSelfSigned),
     }))).catch(() => {});
     api.get('/radius/accounting?limit=10').then(setAcct).catch(() => {});
   };
@@ -223,10 +224,20 @@ export default function Integrations() {
             <Input type="password" value={smtpForm.pass} onChange={(e) => setSmtpForm({ ...smtpForm, pass: e.target.value })} disabled={!canManage} />
           </Field>
           <Field label="From address" hint="Envelope sender for invoices and resets"><Input value={smtpForm.from} onChange={(e) => setSmtpForm({ ...smtpForm, from: e.target.value })} placeholder="billing@yourisp.com" disabled={!canManage} /></Field>
-          <label className="flex items-center gap-2 pt-5 text-sm">
-            <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={smtpForm.secure} onChange={(e) => setSmtpForm({ ...smtpForm, secure: e.target.checked })} disabled={!canManage} />
-            Implicit TLS (port 465)
-          </label>
+          <div className="space-y-2 pt-5 text-sm">
+            <label className="flex items-center gap-2">
+              <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={smtpForm.secure} onChange={(e) => setSmtpForm({ ...smtpForm, secure: e.target.checked })} disabled={!canManage} />
+              Implicit TLS (port 465)
+            </label>
+            <label className="flex items-center gap-2" title="Only for a trusted local relay — credentials would travel in plaintext">
+              <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={smtpForm.allowInsecureAuth} onChange={(e) => setSmtpForm({ ...smtpForm, allowInsecureAuth: e.target.checked })} disabled={!canManage} />
+              Allow plaintext AUTH (no STARTTLS)
+            </label>
+            <label className="flex items-center gap-2" title="Skip certificate verification for a self-signed internal relay">
+              <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={smtpForm.allowSelfSigned} onChange={(e) => setSmtpForm({ ...smtpForm, allowSelfSigned: e.target.checked })} disabled={!canManage} />
+              Allow self-signed certificate
+            </label>
+          </div>
         </div>
         <div className="mt-3 flex flex-wrap items-end gap-2">
           {canManage && <button className="btn-primary btn-sm" onClick={saveSmtp} disabled={smtpBusy}>Save</button>}

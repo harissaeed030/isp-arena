@@ -37,6 +37,15 @@ const loginLimiter = rateLimit({
 
 const apiLimiter = rateLimit({ windowMs: 60_000, max: 600, keyFn: (req) => `api:${req.ip}` });
 
+// Second, IP-independent brake: stops distributed guessing against one account
+// even when an attacker rotates source addresses.
+const loginEmailLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  max: 20,
+  keyFn: (req) => `login-email:${String(req.body?.email || '').toLowerCase()}`,
+  message: 'Too many attempts for this account. Please wait a few minutes and try again.',
+});
+
 // Standard security headers. Note: intentionally no X-Frame-Options / restrictive
 // frame-ancestors so the app can be embedded in preview iframes.
 function securityHeaders(req, res, next) {
@@ -47,4 +56,4 @@ function securityHeaders(req, res, next) {
   next();
 }
 
-module.exports = { rateLimit, loginLimiter, apiLimiter, securityHeaders };
+module.exports = { rateLimit, loginLimiter, loginEmailLimiter, apiLimiter, securityHeaders };

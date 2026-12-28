@@ -337,6 +337,8 @@ router.get('/integrations', ...need('integrations.view'), (req, res) => {
       user: cfg.smtp?.user || null,
       from: cfg.smtp?.from || null,
       password: maskSecret(cfg.smtp?.pass),
+      allowInsecureAuth: Boolean(cfg.smtp?.allowInsecureAuth),
+      allowSelfSigned: Boolean(cfg.smtp?.allowSelfSigned),
       lastTest: cfg.smtp?.lastTest || null,
     },
     sms: { configured: Boolean(cfg.sms?.provider && cfg.sms?.apiKey), provider: cfg.sms?.provider || null },
@@ -494,7 +496,7 @@ router.get('/security/sessions', ...need('security.view'), (req, res) => {
 
 // ================= SMTP (real send) =================
 router.put('/integrations/smtp', ...need('integrations.manage'), (req, res) => {
-  const { host, port, secure, user, pass, from } = req.body || {};
+  const { host, port, secure, user, pass, from, allowInsecureAuth, allowSelfSigned } = req.body || {};
   if (!host || !from) return res.status(400).json({ error: 'host and from are required.' });
   const saved = updateDB((db) => {
     db.settings.integrations = db.settings.integrations || {};
@@ -502,8 +504,14 @@ router.put('/integrations/smtp', ...need('integrations.manage'), (req, res) => {
     db.settings.integrations.smtp = {
       host, port: Number(port || 587), secure: Boolean(secure),
       user: user || prev.user || null, pass: pass || prev.pass || null, from,
+      allowInsecureAuth: Boolean(allowInsecureAuth),
+      allowSelfSigned: Boolean(allowSelfSigned),
     };
-    return { host, port: Number(port || 587), secure: Boolean(secure), user: user || prev.user || null, from, pass: maskSecret(db.settings.integrations.smtp.pass) };
+    return {
+      host, port: Number(port || 587), secure: Boolean(secure), user: user || prev.user || null, from,
+      allowInsecureAuth: Boolean(allowInsecureAuth), allowSelfSigned: Boolean(allowSelfSigned),
+      pass: maskSecret(db.settings.integrations.smtp.pass),
+    };
   });
   res.json(saved);
 });
