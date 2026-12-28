@@ -2,6 +2,10 @@
 
 ## Checklist before go-live
 
+Run `npm run preflight` — it fails on missing secrets, pending migrations, a missing
+build, broken integrity and default demo passwords. The full deployment walkthrough
+(Docker, systemd, nginx) lives in [DEPLOYMENT.md](DEPLOYMENT.md).
+
 - [ ] `NODE_ENV=production`
 - [ ] `JWT_SECRET` set to 64+ random characters (server **refuses to start** without it)
 - [ ] All demo accounts deleted or passwords rotated
@@ -23,6 +27,8 @@
 | `ISP_SQLITE_PATH` | no | `<data>/isp-arena.sqlite` | Relational DB file |
 | `ISP_BACKUP_DIR` | no | `<data>/backups` | Snapshot location |
 | `ISP_BACKUP_KEEP` | no | `20` | Snapshots retained |
+| `TRUST_PROXY` | no | `1` in production | Proxy hops trusted for client IPs |
+| `CORS_ORIGINS` | no | unset | Comma-separated browser origins; unset = same-origin only |
 | `AUTOMATION_INTERVAL_MINUTES` | no | `60` | Background suspension/reconnection cycle; `0` disables it |
 | `APP_URL` | no | `http://localhost:5173` | Base URL used in password-reset emails |
 | `ISP_DB_FILE` | no | `<data>/db.json` | Override the JSON store path |

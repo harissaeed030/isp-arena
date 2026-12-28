@@ -102,7 +102,11 @@ async function run({ dryRun = false, actor = 'system' } = {}) {
 
     updateDB((d) => {
       const c = d.customers.find((x) => x.id === customer.id);
-      if (c) c.status = 'suspended';
+      if (c) {
+        c.status = 'suspended';
+        // mark the origin so manual suspensions (fraud/abuse) are never auto-reverted
+        c.suspensionSource = 'automation';
+      }
       const sub = d.subscriptions.find((s) => s.customerId === customer.id);
       if (sub) sub.status = 'suspended';
       d.suspensionLog = d.suspensionLog || [];
@@ -144,8 +148,8 @@ async function run({ dryRun = false, actor = 'system' } = {}) {
     summary.suspended.push({ customerId: customer.id, name: customer.name, outstanding: defaulter.outstanding, daysLate: defaulter.daysLate, radiusUser: username });
   }
 
-  // ---- reconnection (customers suspended with a clear balance) ----
-  const suspended = db.customers.filter((c) => c.status === 'suspended');
+  // ---- reconnection (customers suspended by THIS process with a clear balance) ----
+  const suspended = db.customers.filter((c) => c.status === 'suspended' && c.suspensionSource === 'automation');
   for (const customer of suspended) {
     const outstanding = db.invoices
       .filter((i) => i.customerId === customer.id && i.status !== 'paid')
@@ -171,7 +175,10 @@ async function reactivate(customerId, { actor = 'system', reason = 'manual' } = 
 
   updateDB((d) => {
     const c = d.customers.find((x) => x.id === customerId);
-    if (c) c.status = 'active';
+    if (c) {
+      c.status = 'active';
+      c.suspensionSource = null;
+    }
     const sub = d.subscriptions.find((s) => s.customerId === customerId);
     if (sub) sub.status = 'active';
     d.suspensionLog = d.suspensionLog || [];
@@ -194,6 +201,10 @@ function maybeReactivateAfterPayment(customerId, actor = 'system') {
   const db = readDB();
   const customer = db.customers.find((c) => c.id === customerId);
   if (!customer || customer.status !== 'suspended') return { reactivated: false };
+  // A manual suspension (fraud, abuse, legal hold) must never be lifted by a payment.
+  if (customer.suspensionSource !== 'automation') {
+    return { reactivated: false, reason: 'manual suspension — reopen from the Automation page' };
+  }
   const outstanding = db.invoices
     .filter((i) => i.customerId === customerId && i.status !== 'paid')
     .reduce((s, i) => s + (i.amount - (i.paidAmount || 0)), 0);

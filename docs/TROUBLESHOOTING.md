@@ -76,6 +76,17 @@
 | Restore leaves empty SQLite tables | backup taken on Node < 22 | restore JSON only, re-provision IPAM/RADIUS |
 | Disk filling up | many snapshots | lower `ISP_BACKUP_KEEP`, ship files off-host |
 
+## Deployment and proxies
+
+| Symptom | Cause / fix |
+|---|---|
+| Everyone shares one rate-limit bucket / 429s behind a proxy | `TRUST_PROXY` is `false`; set it to the number of proxies in front of the app (usually `1`). |
+| Login limiter can be dodged by changing `X-Forwarded-For` | `TRUST_PROXY=true` trusts every hop. Use a hop count, not `true`. |
+| `preflight` fails: demo credentials | Rotate the six seed passwords (or delete the demo users) before exposing the app. |
+| Container exits immediately | `JWT_SECRET` missing or shorter than 16 characters, or `/data` not writable by UID 10001. |
+| `SIGTERM` leaves requests hanging | Should not happen: shutdown drains for 10s. Check process manager timeouts (`TimeoutStopSec`). |
+| Assets served with `no-cache` | Only hashed `/assets/*` are immutable; `index.html` must revalidate by design. |
+
 ## Email and automation
 
 | Symptom | Cause / fix |

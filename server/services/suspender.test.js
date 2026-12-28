@@ -131,7 +131,9 @@ test('payment clears the balance and auto-reconnects the customer', async () => 
   updateDB((db) => {
     db.settings.automation.enabled = true;
     db.settings.automation.graceDays = 0;
-    db.customers.find((c) => c.id === customer.id).status = 'suspended';
+    const c = db.customers.find((x) => x.id === customer.id);
+    c.status = 'suspended';
+    c.suspensionSource = 'automation';
     db.invoices[0].paidAmount = 1000;
   });
   // still owes 1500 → no reactivation
@@ -144,6 +146,39 @@ test('payment clears the balance and auto-reconnects the customer', async () => 
   const db = readDB();
   assert.equal(db.customers.find((c) => c.id === customer.id).status, 'active');
   assert.ok(db.suspensionLog.some((e) => e.action === 'reactivate' && e.actor === 'billing@isparena.com'));
+});
+
+test('a manual suspension is never lifted by a payment', async () => {
+  const customer = seedWithOverdue();
+  updateDB((db) => {
+    const c = db.customers.find((x) => x.id === customer.id);
+    c.status = 'suspended';
+    c.suspensionSource = 'manual';
+    db.invoices[0].paidAmount = db.invoices[0].amount;
+    db.invoices[0].status = 'paid';
+  });
+  const result = suspender.maybeReactivateAfterPayment(customer.id, 'billing@isparena.com');
+  assert.equal(result.reactivated, false);
+  assert.match(result.reason, /manual suspension/);
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(readDB().customers.find((c) => c.id === customer.id).status, 'suspended');
+
+  // the automation cycle must not resurrect it either
+  updateDB((db) => { db.settings.automation.enabled = true; db.settings.automation.graceDays = 0; });
+  const run = await suspender.run({});
+  assert.equal(run.reactivated.length, 0);
+  assert.equal(readDB().customers.find((c) => c.id === customer.id).status, 'suspended');
+});
+
+test('suspension records its origin so support can tell manual from automated', async () => {
+  const customer = seedWithOverdue({ daysLate: 6 });
+  updateDB((db) => { db.settings.automation.enabled = true; db.settings.automation.graceDays = 0; });
+  await suspender.run({});
+  const db = readDB();
+  const after = db.customers.find((c) => c.id === customer.id);
+  assert.equal(after.suspensionSource, 'automation');
+  await suspender.reactivate(customer.id, { actor: 'admin@isparena.com' });
+  assert.equal(readDB().customers.find((c) => c.id === customer.id).suspensionSource, null);
 });
 
 test('maybeReactivateAfterPayment ignores healthy customers', () => {

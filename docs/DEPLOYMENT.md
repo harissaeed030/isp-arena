@@ -1,0 +1,146 @@
+# Deployment
+
+ISP Arena is a single Node.js service that serves both the API and the built React
+app. It needs a writable data directory and (for production) a secret. Everything
+else is optional.
+
+> **Reality check.** This repository can be deployed anywhere Docker or systemd
+> runs, but deploying it to *your* server requires access to that server. The Arena
+> sandbox has no route to your VPS, so the commands below are the deploy path you
+> run on your host — the agent cannot execute them for you.
+
+## 0. Preflight (always)
+
+```bash
+npm ci && npm ci --prefix client
+npm run build
+npm run preflight        # exits non-zero when the deployment would be insecure
+```
+
+`preflight` fails on: missing/short `JWT_SECRET`, pending migrations, missing
+`client/dist`, broken referential integrity, **and demo accounts that still have
+their default passwords** in production. It warns about stale backups, unset CORS
+and a missing `.env`.
+
+Rotate the demo passwords before exposing the app. The seed accounts exist so the
+demo is usable; they are not a production feature.
+
+## 1. Docker (recommended)
+
+```bash
+cp .env.example .env
+# set at least:
+#   NODE_ENV=production
+#   JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
+#   APP_URL=https://billing.example.com
+
+docker compose up -d --build
+docker compose exec isp-arena node server/cli.js preflight
+curl -fsS localhost:4000/api/health
+```
+
+The container:
+
+- runs as UID 10001, read-only root filesystem, all capabilities dropped;
+- persists `/data` (JSON store, SQLite, backups) in the `isp-data` volume;
+- exposes a `HEALTHCHECK` on `/api/health`;
+- restarts unless stopped, and shuts down gracefully on `docker compose down`.
+
+Back up the volume, not the container:
+
+```bash
+docker run --rm -v isp-data:/data -v "$PWD":/backup alpine \
+  tar czf /backup/isp-data-$(date +%F).tar.gz -C /data .
+```
+
+## 2. systemd (bare metal / VM)
+
+```bash
+sudo useradd --system --home /var/lib/isp-arena --shell /usr/sbin/nologin isp
+sudo mkdir -p /opt/isp-arena /var/lib/isp-arena
+sudo chown -R isp:isp /var/lib/isp-arena
+
+# build once, ship the repo + client/dist to /opt/isp-arena
+sudo -u isp npm ci --omit=dev && npm --prefix client ci && npm run build
+
+sudo cp deploy/isp-arena.service /etc/systemd/system/
+sudo install -m 600 -o root -g root .env /etc/isp-arena.env
+sudo systemctl daemon-reload
+sudo systemctl enable --now isp-arena
+sudo systemctl status isp-arena
+```
+
+`deploy/isp-arena.service` hardens the unit (`ProtectSystem=strict`,
+`NoNewPrivileges`, no home access) and only allows writes to `/var/lib/isp-arena`.
+Set `ISP_DATA_DIR=/var/lib/isp-arena` in `/etc/isp-arena.env`.
+
+## 3. nginx + TLS
+
+`deploy/nginx.conf` terminates TLS, forwards `X-Forwarded-For` and keeps the app on
+loopback. The app trusts **one** proxy hop (`TRUST_PROXY=1`) so the IP rate limiter
+sees the real client without letting clients spoof the header. If you expose the
+app directly, set `TRUST_PROXY=false`.
+
+```bash
+sudo cp deploy/nginx.conf /etc/nginx/sites-available/isp-arena
+sudo ln -s /etc/nginx/sites-available/isp-arena /etc/nginx/sites-enabled/
+sudo certbot --nginx -d billing.example.com
+sudo nginx -t && sudo systemctl reload nginx
+```
+
+## 4. Verification after deploy
+
+```bash
+curl -fsS https://billing.example.com/api/health
+node server/cli.js preflight
+node server/cli.js integrity
+```
+
+Then in the UI:
+
+1. **Settings** — company name, currency, tax rate, billing day.
+2. **Integrations** — MikroTik, RADIUS, SMTP. Each has a live test; nothing shows
+   "connected" until a real handshake succeeds.
+3. **Automation** — leave disabled, run a dry run, review the candidate list, then
+   enable. The scheduler respects `AUTOMATION_INTERVAL_MINUTES`.
+4. **Security & Backups** — create a backup and restore it once into a scratch
+   environment so you know the procedure works.
+
+## 5. Environment reference
+
+| Variable | Default | Notes |
+|---|---|---|
+| `NODE_ENV` | `development` | `production` enforces secrets and hides dev tokens |
+| `PORT` | `4000` | HTTP port |
+| `JWT_SECRET` | — | **required** in production, ≥ 16 chars |
+| `ISP_DATA_DIR` | `server/data` | JSON store, SQLite, backups |
+| `ISP_DB_FILE` | `<data>/db.json` | Override the JSON store only |
+| `ISP_SQLITE_PATH` | `<data>/isp-arena.sqlite` | Relational store |
+| `ISP_BACKUP_DIR` | `<data>/backups` | Snapshots |
+| `ISP_BACKUP_KEEP` | `20` | Snapshots retained |
+| `TRUST_PROXY` | `1` in prod, `false` otherwise | Proxy hops to trust |
+| `CORS_ORIGINS` | unset | Comma-separated allowlist; unset = same-origin only |
+| `APP_URL` | `http://localhost:5173` | Used in password-reset links |
+| `AUTOMATION_INTERVAL_MINUTES` | `60` | `0` disables the background cycle |
+
+## 6. Upgrades and rollback
+
+1. `node server/cli.js backup "pre-upgrade"` on the running instance.
+2. Deploy the new build (`docker compose up -d --build` or restart the unit).
+3. Migrations run automatically on boot; `node server/cli.js migrate` is idempotent.
+4. If the release is bad: `docker compose down`, restore the previous image tag, and
+   `node server/cli.js restore <backup-id>` if data was affected. Restores take a
+   safety snapshot before overwriting.
+
+Graceful shutdown is implemented (`SIGTERM` → stop accepting, drain, exit; 10s
+deadline), so restarts do not cut live requests mid-flight.
+
+## 7. What is still required from you
+
+| Item | Why it cannot be done here |
+|---|---|
+| Server/VPS access, DNS, TLS certificate | No route or credentials from the sandbox |
+| SMTP credentials | Needed for real reset/reminder email |
+| MikroTik / RADIUS host access | Needs a reachable router/NAS |
+| SMS / WhatsApp / payment-gateway keys | Commercial accounts |
+| OLT / ONU vendor API | Hardware-specific; adapter contract only |

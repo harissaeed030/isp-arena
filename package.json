@@ -17,10 +17,15 @@
     "migrate": "node server/cli.js migrate",
     "backup": "node server/cli.js backup",
     "test:client": "npm --prefix client test",
-    "test:all": "npm test && npm run test:client"
+    "test:all": "npm test && npm run test:client",
+    "preflight": "node server/cli.js preflight",
+    "docker:build": "docker build -t isp-arena:latest .",
+    "docker:up": "docker compose up -d --build",
+    "docker:logs": "docker compose logs -f --tail=100"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "express": "^4.19.2",
     "jsonwebtoken": "^9.0.2"

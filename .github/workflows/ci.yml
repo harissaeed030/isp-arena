@@ -36,3 +36,6 @@ jobs:
 
       - name: Build web client
         run: npm run build
+
+      - name: Production preflight
+        run: npm run preflight

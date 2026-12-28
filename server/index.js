@@ -7,7 +7,7 @@ const app = createApp();
 
 readDB(); // ensures seed data exists on first boot
 
-app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`ISP Arena API running on http://0.0.0.0:${PORT}`);
 });
 
@@ -19,6 +19,7 @@ app.listen(PORT, '0.0.0.0', () => {
  * without restarting the process. Overlapping ticks are impossible.
  */
 const intervalMinutes = Number(process.env.AUTOMATION_INTERVAL_MINUTES ?? 60);
+let timer = null;
 
 if (process.env.NODE_ENV !== 'test' && intervalMinutes > 0) {
   let running = false;
@@ -36,7 +37,38 @@ if (process.env.NODE_ENV !== 'test' && intervalMinutes > 0) {
       running = false;
     }
   };
-  const timer = setInterval(tick, intervalMinutes * 60_000);
+  timer = setInterval(tick, intervalMinutes * 60_000);
   timer.unref();
   console.log(`Automation scheduler armed — every ${intervalMinutes} minute(s) (set AUTOMATION_INTERVAL_MINUTES=0 to disable)`);
 }
+
+/**
+ * Graceful shutdown: stop accepting connections, let in-flight requests finish,
+ * then exit. A second signal or a 10s deadline forces termination so deploys and
+ * restarts never hang.
+ */
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) process.exit(1);
+  shuttingDown = true;
+  if (timer) clearInterval(timer);
+  console.log(`${signal} received — shutting down gracefully…`);
+  const force = setTimeout(() => {
+    console.error('Shutdown deadline reached, exiting forcefully.');
+    process.exit(1);
+  }, 10_000);
+  force.unref();
+  server.close((err) => {
+    clearTimeout(force);
+    if (err) {
+      console.error('Error while closing server:', err.message);
+      process.exit(1);
+    }
+    console.log('HTTP server closed. Bye.');
+    process.exit(0);
+  });
+  server.closeIdleConnections?.();
+}
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));

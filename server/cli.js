@@ -8,10 +8,12 @@
  *   node server/cli.js verify <backup-id>
  *   node server/cli.js restore <backup-id>
  *   node server/cli.js integrity
+ *   node server/cli.js preflight
  */
 const sqlite = require('./db/sqlite');
 const backup = require('./backup');
 const { bootstrap } = require('./bootstrap');
+const { preflight } = require('./preflight');
 
 const [cmd, arg] = process.argv.slice(2);
 
@@ -44,6 +46,13 @@ switch (cmd) {
   case 'integrity':
     print(backup.integrityCheck());
     break;
+  case 'preflight': {
+    bootstrap();
+    const report = preflight();
+    print(report);
+    if (!report.ok) process.exitCode = 1;
+    break;
+  }
   default:
     console.log(`ISP Arena CLI
 
@@ -54,5 +63,6 @@ switch (cmd) {
   verify <id>         verify checksum and contents
   restore <id>        restore (takes a safety snapshot first)
   integrity           referential integrity check
+  preflight           production readiness check (secrets, build, demo accounts, backups)
 `);
 }
