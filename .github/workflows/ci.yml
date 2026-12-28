@@ -28,6 +28,9 @@ jobs:
       - name: Run API tests
         run: npm test
 
+      - name: Run client tests
+        run: npm run test:client
+
       - name: Check database integrity
         run: node server/cli.js integrity
 

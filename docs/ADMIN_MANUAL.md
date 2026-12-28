@@ -74,6 +74,20 @@ removing someone's access.
 - **Revoke all sessions** — bumps the token version; every issued JWT becomes invalid immediately.
 - **Backups** — create, verify, restore (restore always takes a safety snapshot first).
 
+## Automation and suspensions
+
+Automation → **Automation** in the sidebar (`billing.view`; only `settings.manage` can change the policy, `billing.update` can run it).
+
+1. Set a **grace period** (days after the due date). Customers whose unpaid balance is past that window are candidates.
+2. Choose whether to disable **RADIUS/PPPoE** credentials, the **MikroTik PPPoE secret**, and whether to raise a **customer notification**.
+3. Use **Dry run** first — it lists who would be suspended and changes nothing.
+4. **Run now** suspends candidates, writes an audit entry per subscriber (`suspend`), and records errors per stage (e.g. `mikrotik-disable` when no router is configured).
+5. When an invoice is paid and the balance reaches zero, the customer is **reconnected automatically** (status, subscription and RADIUS credentials restored) and a `reactivate` entry is logged.
+
+The background scheduler runs every `AUTOMATION_INTERVAL_MINUTES` (default 60) and only acts when `enabled` is true. Set it to `0` if you prefer to run cycles manually or from an external cron job. Reconnection of a paid account never depends on the scheduler.
+
+Email delivery (password resets, reminders, notices) uses the SMTP server configured under **Integrations → Email (SMTP)**. Use **Test connection** and **Send test email** to prove the credentials work before enabling customer-facing mail. When SMTP is not configured, the app never reports a message as sent.
+
 ## Reports
 
 **Reports** covers MRR, ARPU, churn, revenue by month/plan/city, payment methods, ticket load,

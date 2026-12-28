@@ -11,6 +11,8 @@ const sqlite = require('./db/sqlite');
 const backup = require('./backup');
 const mikrotik = require('./integrations/mikrotik');
 const radius = require('./integrations/radius');
+const mailer = require('./services/mailer');
+const suspender = require('./services/suspender');
 
 const need = (...p) => [authRequired, requirePermission(...p)];
 
@@ -327,7 +329,16 @@ router.get('/integrations', ...need('integrations.view'), (req, res) => {
       enabled: Boolean(cfg.radius?.enabled),
       dbPath: cfg.radius?.dbPath || sqlite.DB_PATH,
     },
-    smtp: { configured: Boolean(cfg.smtp?.host), host: cfg.smtp?.host || null, from: cfg.smtp?.from || null },
+    smtp: {
+      configured: Boolean(cfg.smtp?.host),
+      host: cfg.smtp?.host || null,
+      port: cfg.smtp?.port || 587,
+      secure: Boolean(cfg.smtp?.secure),
+      user: cfg.smtp?.user || null,
+      from: cfg.smtp?.from || null,
+      password: maskSecret(cfg.smtp?.pass),
+      lastTest: cfg.smtp?.lastTest || null,
+    },
     sms: { configured: Boolean(cfg.sms?.provider && cfg.sms?.apiKey), provider: cfg.sms?.provider || null },
     whatsapp: { configured: Boolean(cfg.whatsapp?.phoneId && cfg.whatsapp?.token), phoneId: cfg.whatsapp?.phoneId || null },
     olr: { configured: false, note: 'OLT/GPON adapters pending vendor hardware access' },
@@ -479,6 +490,90 @@ router.get('/security/sessions', ...need('security.view'), (req, res) => {
     ...s,
     user: db.users.find((u) => u.id === s.userId)?.name || s.userId,
   })));
+});
+
+// ================= SMTP (real send) =================
+router.put('/integrations/smtp', ...need('integrations.manage'), (req, res) => {
+  const { host, port, secure, user, pass, from } = req.body || {};
+  if (!host || !from) return res.status(400).json({ error: 'host and from are required.' });
+  const saved = updateDB((db) => {
+    db.settings.integrations = db.settings.integrations || {};
+    const prev = db.settings.integrations.smtp || {};
+    db.settings.integrations.smtp = {
+      host, port: Number(port || 587), secure: Boolean(secure),
+      user: user || prev.user || null, pass: pass || prev.pass || null, from,
+    };
+    return { host, port: Number(port || 587), secure: Boolean(secure), user: user || prev.user || null, from, pass: maskSecret(db.settings.integrations.smtp.pass) };
+  });
+  res.json(saved);
+});
+
+router.post('/integrations/smtp/test', ...need('integrations.manage'), async (req, res) => {
+  const db = readDB();
+  const cfg = db.settings?.integrations?.smtp;
+  const result = await mailer.verify(cfg);
+  updateDB((d) => { d.settings.integrations.smtp.lastTest = { at: new Date().toISOString(), ...result }; });
+  res.status(result.ok ? 200 : 502).json(result);
+});
+
+router.post('/integrations/smtp/send', ...need('integrations.manage'), async (req, res) => {
+  const { to, subject, text } = req.body || {};
+  const db = readDB();
+  try {
+    const result = await mailer.send(db.settings?.integrations?.smtp, { to, subject, text });
+    updateDB((d) => {
+      d.notifications.unshift({ id: uid('ntf'), title: 'Email sent', message: `${to}: ${subject}`, type: 'info', read: false, date: new Date().toISOString() });
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ ok: false, stage: err.stage, error: err.message });
+  }
+});
+
+// ================= automation (suspend / reconnect) =================
+router.get('/automation/status', ...need('billing.view'), (req, res) => {
+  const db = readDB();
+  const cfg = suspender.settingsOf(db);
+  const defaulters = suspender.findDefaulters(db, cfg);
+  const log = db.suspensionLog || [];
+  res.json({
+    settings: cfg,
+    candidates: defaulters.length,
+    outstanding: defaulters.reduce((s, d) => s + d.outstanding, 0),
+    suspendedCustomers: db.customers.filter((c) => c.status === 'suspended').length,
+    lastRun: db.automationLastRun || null,
+    recent: log.slice(0, 10),
+    smtpConfigured: Boolean(db.settings?.integrations?.smtp?.host),
+  });
+});
+
+router.put('/automation/settings', ...need('settings.manage'), (req, res) => {
+  const allowed = ['enabled', 'graceDays', 'disableRadius', 'disableMikrotik', 'notifyCustomer'];
+  const updated = updateDB((db) => {
+    db.settings.automation = { ...suspender.DEFAULTS, ...(db.settings.automation || {}) };
+    for (const key of allowed) {
+      if (req.body?.[key] !== undefined) {
+        db.settings.automation[key] = key === 'graceDays' ? Math.max(0, Number(req.body[key])) : Boolean(req.body[key]);
+      }
+    }
+    return db.settings.automation;
+  });
+  res.json(updated);
+});
+
+router.post('/automation/run', ...need('billing.update'), async (req, res) => {
+  const dryRun = Boolean(req.body?.dryRun);
+  try {
+    const summary = await suspender.run({ dryRun, actor: req.user.email });
+    if (!dryRun) updateDB((db) => { db.automationLastRun = summary; });
+    res.json(summary);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+router.get('/automation/history', ...need('billing.view'), (req, res) => {
+  res.json(suspender.history(Number(req.query.limit || 50)));
 });
 
 module.exports = router;

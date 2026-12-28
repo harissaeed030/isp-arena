@@ -1,13 +1,14 @@
 const fs = require('fs');
 const path = require('path');
 
-const DATA_DIR = path.join(__dirname, 'data');
-const DB_FILE = path.join(DATA_DIR, 'db.json');
+// ISP_DB_FILE lets tests and operators point the JSON store at another path.
+const DB_FILE = process.env.ISP_DB_FILE || path.join(__dirname, 'data', 'db.json');
+const DATA_DIR = path.dirname(DB_FILE);
 
 const REQUIRED_COLLECTIONS = [
   'users', 'plans', 'customers', 'subscriptions', 'invoices', 'payments', 'tickets',
   'nodes', 'jobs', 'notifications', 'usage', 'settings', 'expenses', 'leads',
-  'inventory', 'auditLog', 'reminders',
+  'inventory', 'auditLog', 'reminders', 'suspensionLog',
 ];
 
 function ensureDir() {
@@ -24,6 +25,24 @@ function ensureShape(db) {
   return true;
 }
 
+// Additive defaults only: never overwrite values an operator has already set.
+function backfillDefaults(db) {
+  db.settings = db.settings || {};
+  if (db.settings.automation && db.settings.integrations) return false;
+  let changed = false;
+  const { buildSeed } = require('./seed');
+  const defaults = buildSeed().settings;
+  if (!db.settings.automation) {
+    db.settings.automation = defaults.automation;
+    changed = true;
+  }
+  if (!db.settings.integrations) {
+    db.settings.integrations = defaults.integrations;
+    changed = true;
+  }
+  return changed;
+}
+
 function readDB() {
   ensureDir();
   if (!fs.existsSync(DB_FILE)) {
@@ -37,6 +56,7 @@ function readDB() {
     let changed = ensureShape(db);
     const { migrateJSON } = require('./tenancy');
     if (migrateJSON(db)) changed = true;
+    if (backfillDefaults(db)) changed = true;
     if (changed) writeDB(db);
     return db;
   } catch {

@@ -4,6 +4,8 @@ const { readDB, updateDB, uid } = require('./db');
 const { signToken, authRequired, requireRole } = require('./middleware/auth');
 const { loginLimiter } = require('./middleware/security');
 const { permissionsFor, scopeFor, inScope } = require('./tenancy');
+const suspender = require('./services/suspender');
+const mailer = require('./services/mailer');
 const crypto = require('crypto');
 
 const router = express.Router();
@@ -77,7 +79,7 @@ router.post('/auth/logout-all', authRequired, (req, res) => {
 });
 
 // ---------- password reset ----------
-router.post('/auth/forgot-password', (req, res) => {
+router.post('/auth/forgot-password', async (req, res) => {
   const email = String(req.body?.email || '').toLowerCase();
   const generic = { ok: true, message: 'If that address exists, a reset link has been sent.' };
   if (!email) return res.status(400).json({ error: 'Email is required.' });
@@ -96,10 +98,43 @@ router.post('/auth/forgot-password', (req, res) => {
     });
   });
 
-  const smtpConfigured = Boolean(db.settings?.integrations?.smtp?.host);
+  const smtp = db.settings?.integrations?.smtp;
+  const appUrl = (db.settings?.appUrl || process.env.APP_URL || 'http://localhost:5173').replace(/\/$/, '');
+  const resetUrl = `${appUrl}/reset-password?token=${token}`;
+  let delivery = { attempted: false, delivered: false };
+
+  if (smtp?.host) {
+    delivery.attempted = true;
+    try {
+      await mailer.send(smtp, {
+        to: user.email,
+        subject: 'Reset your ISP Arena password',
+        text: `Hello ${user.name},\n\nUse this link within 30 minutes to reset your password:\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
+      });
+      delivery.delivered = true;
+    } catch (err) {
+      delivery.stage = err.stage;
+      delivery.error = err.message;
+      updateDB((d) => {
+        d.auditLog = d.auditLog || [];
+        d.auditLog.unshift({ id: uid('aud'), at: new Date().toISOString(), actor: 'system', action: 'password-reset-email-failed', target: user.email, detail: `${err.stage}: ${err.message}` });
+      });
+    }
+  }
+
   // Never leak the token in production. In dev/demo we return it so the flow is testable end-to-end.
-  if (process.env.NODE_ENV === 'production' || smtpConfigured) return res.json(generic);
-  res.json({ ...generic, devToken: token, note: 'SMTP not configured — dev token returned for local testing.' });
+  const canExposeDevToken = process.env.NODE_ENV !== 'production' && !delivery.delivered;
+  if (!canExposeDevToken) return res.json({ ...generic, email: delivery });
+
+  res.json({
+    ...generic,
+    delivery,
+    devToken: token,
+    resetUrl,
+    note: smtp?.host
+      ? 'SMTP delivery failed — dev token returned so the flow stays testable.'
+      : 'SMTP not configured — dev token returned for local testing.',
+  });
 });
 
 router.post('/auth/reset-password', (req, res) => {
@@ -362,7 +397,8 @@ router.put('/invoices/:id/pay', authRequired, requireRole('admin', 'manager', 's
     return inv;
   });
   if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
-  res.json(updated);
+  const reactivation = suspender.maybeReactivateAfterPayment(updated.customerId, req.user.email);
+  res.json({ ...updated, autoReactivated: Boolean(reactivation.reactivated) });
 });
 
 router.put('/invoices/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
@@ -732,7 +768,8 @@ router.post('/portal/pay', authRequired, (req, res) => {
     return inv;
   });
   if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
-  res.json(updated);
+  const reactivation = suspender.maybeReactivateAfterPayment(updated.customerId, req.user.email);
+  res.json({ ...updated, autoReactivated: Boolean(reactivation.reactivated) });
 });
 router.post('/portal/tickets', authRequired, (req, res) => {
   if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customer role required.' });
@@ -821,8 +858,10 @@ router.get('/invoices/:id', authRequired, (req, res) => {
   });
 });
 
-router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 'support'), async (req, res) => {
   const { ids, channel = 'sms' } = req.body || {};
+  const dbForMail = readDB();
+  const smtp = dbForMail.settings?.integrations?.smtp;
   const result = updateDB((db) => {
     db.reminders = db.reminders || [];
     const targets = Array.isArray(ids) && ids.length
@@ -845,7 +884,33 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
     });
     return { sent, channel };
   });
-  res.json(result);
+
+  // Attempt real email delivery when SMTP is configured; report per-message outcome honestly.
+  const delivery = { attempted: 0, delivered: 0, failed: [] };
+  if (smtp?.host) {
+    const targetIds = Array.isArray(ids) && ids.length
+      ? ids
+      : dbForMail.invoices.filter((i) => i.status === 'overdue').map((i) => i.id);
+    for (const invId of targetIds) {
+      const inv = dbForMail.invoices.find((i) => i.id === invId);
+      if (!inv || inv.status === 'paid') continue;
+      const customer = dbForMail.customers.find((c) => c.id === inv.customerId);
+      if (!customer?.email) continue;
+      delivery.attempted++;
+      try {
+        await mailer.send(smtp, {
+          to: customer.email,
+          subject: `Payment reminder — invoice ${inv.id}`,
+          text: `Dear ${customer.name},\n\nInvoice ${inv.id} for ${inv.month} is overdue. Outstanding: ${inv.amount - (inv.paidAmount || 0)}.\nPlease settle to avoid service suspension.\n\n${dbForMail.settings.companyName}`,
+        });
+        delivery.delivered++;
+      } catch (err) {
+        delivery.failed.push({ invoiceId: inv.id, error: err.message, stage: err.stage });
+      }
+    }
+  }
+
+  res.json({ ...result, email: delivery });
 });
 
 router.get('/reminders', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {

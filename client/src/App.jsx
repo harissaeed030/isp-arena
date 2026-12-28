@@ -27,6 +27,7 @@ import Tenants from './pages/Tenants';
 import Ipam from './pages/Ipam';
 import Integrations from './pages/Integrations';
 import Security from './pages/Security';
+import Automation from './pages/Automation';
 
 function Protected({ children, roles }) {
   const { user, loading } = useAuth();
@@ -74,6 +75,7 @@ export default function App() {
         <Route path="/ipam" element={<Ipam />} />
         <Route path="/integrations" element={<Integrations />} />
         <Route path="/security" element={<Security />} />
+        <Route path="/automation" element={<Automation />} />
       </Route>
       <Route path="*" element={<Navigate to={user ? (user.role === 'customer' ? '/portal' : '/') : '/login'} replace />} />
     </Routes>

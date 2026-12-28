@@ -23,6 +23,10 @@ export default function Integrations() {
   const [radModal, setRadModal] = useState(false);
   const [radForm, setRadForm] = useState({ username: '', password: '', profile: 'Home-20M', rateLimit: '20M/10M', staticIp: '' });
   const [acct, setAcct] = useState(null);
+  const [smtpForm, setSmtpForm] = useState({ host: '', port: 587, secure: false, user: '', pass: '', from: '' });
+  const [smtpTest, setSmtpTest] = useState(null);
+  const [smtpBusy, setSmtpBusy] = useState(false);
+  const [mailTo, setMailTo] = useState('');
 
   const canManage = hasPerm(user, 'integrations.manage');
 
@@ -35,6 +39,11 @@ export default function Integrations() {
       });
     }).catch((e) => setErr(e.message));
     api.get('/radius/users').then(setRadius).catch(() => {});
+    // SMTP form is seeded from the integrations payload above; keep it in sync on reload
+    api.get('/integrations').then((d) => setSmtpForm((f) => ({
+      host: d.smtp.host || '', port: d.smtp.port || 587, secure: Boolean(d.smtp.secure),
+      user: d.smtp.user || '', pass: '', from: d.smtp.from || '',
+    }))).catch(() => {});
     api.get('/radius/accounting?limit=10').then(setAcct).catch(() => {});
   };
   useEffect(() => { load(); }, []);
@@ -52,6 +61,29 @@ export default function Integrations() {
     } catch (e) {
       setTestResult({ ok: false, error: e.message });
     } finally { setTesting(false); load(); }
+  };
+  const saveSmtp = async () => {
+    setErr(''); setMsg(''); setSmtpBusy(true);
+    try { await api.put('/integrations/smtp', smtpForm); setMsg('SMTP configuration saved.'); load(); }
+    catch (e) { setErr(e.message); } finally { setSmtpBusy(false); }
+  };
+  const testSmtp = async () => {
+    setErr(''); setMsg(''); setSmtpBusy(true); setSmtpTest(null);
+    try {
+      const r = await api.post('/integrations/smtp/test', {});
+      setSmtpTest({ ok: true, ...r });
+    } catch (e) {
+      setSmtpTest({ ok: false, error: e.message, stage: e.stage || 'unknown' });
+    } finally { setSmtpBusy(false); load(); }
+  };
+  const sendTestMail = async () => {
+    setErr(''); setMsg(''); setSmtpBusy(true); setSmtpTest(null);
+    try {
+      const r = await api.post('/integrations/smtp/send', { to: mailTo, subject: 'ISP Arena SMTP test', text: 'This is a real message sent through your configured SMTP server.' });
+      setSmtpTest({ ok: true, message: `Delivered to ${r.to} in ${r.latencyMs}ms` });
+    } catch (e) {
+      setSmtpTest({ ok: false, error: e.message, stage: e.stage || 'unknown' });
+    } finally { setSmtpBusy(false); }
   };
   const createRadiusUser = async () => {
     try { await api.post('/radius/users', radForm); setRadModal(false); setRadForm({ username: '', password: '', profile: 'Home-20M', rateLimit: '20M/10M', staticIp: '' }); load(); }
@@ -180,6 +212,39 @@ export default function Integrations() {
           </div>
         </Card>
       </div>
+
+      <Card className="p-5">
+        <div className="mb-3 flex items-center gap-2"><Mail size={16} className="text-brand-600" /><h3 className="font-bold">Email (SMTP)</h3></div>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="SMTP host"><Input value={smtpForm.host} onChange={(e) => setSmtpForm({ ...smtpForm, host: e.target.value })} placeholder="smtp.gmail.com" disabled={!canManage} /></Field>
+          <Field label="Port"><Input type="number" value={smtpForm.port} onChange={(e) => setSmtpForm({ ...smtpForm, port: Number(e.target.value) })} disabled={!canManage} /></Field>
+          <Field label="Username"><Input value={smtpForm.user} onChange={(e) => setSmtpForm({ ...smtpForm, user: e.target.value })} disabled={!canManage} /></Field>
+          <Field label="Password / app password" hint={data.smtp.password ? 'Leave blank to keep the stored password' : 'Stored server-side, never returned'}>
+            <Input type="password" value={smtpForm.pass} onChange={(e) => setSmtpForm({ ...smtpForm, pass: e.target.value })} disabled={!canManage} />
+          </Field>
+          <Field label="From address" hint="Envelope sender for invoices and resets"><Input value={smtpForm.from} onChange={(e) => setSmtpForm({ ...smtpForm, from: e.target.value })} placeholder="billing@yourisp.com" disabled={!canManage} /></Field>
+          <label className="flex items-center gap-2 pt-5 text-sm">
+            <input type="checkbox" className="h-4 w-4 accent-brand-600" checked={smtpForm.secure} onChange={(e) => setSmtpForm({ ...smtpForm, secure: e.target.checked })} disabled={!canManage} />
+            Implicit TLS (port 465)
+          </label>
+        </div>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          {canManage && <button className="btn-primary btn-sm" onClick={saveSmtp} disabled={smtpBusy}>Save</button>}
+          <button className="btn-ghost btn-sm" onClick={testSmtp} disabled={smtpBusy || !data.smtp.configured}>Test connection</button>
+          <div className="flex items-end gap-2">
+            <Field label="Send test email"><Input value={mailTo} onChange={(e) => setMailTo(e.target.value)} placeholder="you@example.com" /></Field>
+            <button className="btn-ghost btn-sm" onClick={sendTestMail} disabled={smtpBusy || !data.smtp.configured || !mailTo}>Send</button>
+          </div>
+        </div>
+        {smtpTest && (
+          <div className={`mt-3 rounded-lg px-3 py-2 text-xs ${smtpTest.ok ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200' : 'bg-rose-50 text-rose-800 dark:bg-rose-900/30 dark:text-rose-200'}`}>
+            {smtpTest.ok ? (smtpTest.message || `Connected — ${smtpTest.greeting || 'SMTP ready'}${smtpTest.auth ? ', AUTH advertised' : ''}`) : `Failed [${smtpTest.stage}]: ${smtpTest.error}`}
+          </div>
+        )}
+        <p className="mt-3 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-500 dark:bg-slate-950">
+          Password resets, invoice reminders and suspension notices use this server. When it is not configured those messages are never reported as sent.
+        </p>
+      </Card>
 
       <Card className="p-5">
         <div className="mb-3 flex items-center gap-2"><ShieldCheck size={16} className="text-brand-600" /><h3 className="font-bold">RADIUS accounting (radacct)</h3></div>

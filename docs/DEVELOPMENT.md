@@ -80,4 +80,14 @@ router.get('/thing', authRequired, requirePermission('thing.view'), handler);
 
 ## Testing conventions
 
-`node:test` + built-in `fetch`. Tests boot the real Express app on an ephemeral port, so they exercise middleware, auth and storage together. `NODE_ENV=test` disables rate limiting and request logging.
+Backend: `node:test` + built-in `fetch`. Tests boot the real Express app on an ephemeral port, so they exercise middleware, auth and storage together. `NODE_ENV=test` disables rate limiting and request logging.
+
+```bash
+npm test           # 63 API/service tests
+npm run test:client # 29 React tests (Vitest + Testing Library + jsdom)
+npm run test:all    # both
+```
+
+`server/services/mailer.test.js` talks to an in-process SMTP sink, so the protocol path (EHLO/AUTH/MAIL/RCPT/DATA/QUIT, dot-stuffing, RFC 2047 subjects) is exercised for real. `server/services/suspender.test.js` and `server/automation.api.test.js` write to a temporary database via `ISP_DB_FILE` — they never touch `server/data/db.json` or production data.
+
+Client tests live next to the code (`*.test.jsx`). `client/src/test/setup.js` registers `jest-dom`, resets mocks and stubs `ResizeObserver`/`matchMedia`. Prefer testing behaviour (what the user sees, which request is sent) over implementation details.
