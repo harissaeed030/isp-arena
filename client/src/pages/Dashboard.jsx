@@ -34,7 +34,7 @@ export default function Dashboard() {
 
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <StatCard label="Active subscribers" value={num(kpis.activeCustomers)} sub={`${kpis.totalCustomers} total accounts`} icon={Users} tone="brand" />
-        <StatCard label="Monthly recurring revenue" value={money(kpis.mrr)} sub={`${kpis.collectionRate}% collected this month`} icon={Wallet} tone="emerald" trend={kpis.collectionRate > 70 ? '+' : '-'} />
+        <StatCard label="Monthly recurring revenue" value={money(kpis.mrr)} sub={`${kpis.collectionRate}% of this month's bills collected`} icon={Wallet} tone="emerald" />
         <StatCard label="Outstanding / overdue" value={money(kpis.overdueAmount)} sub={`${kpis.overdueCount} overdue invoices`} icon={ReceiptText} tone="amber" />
         <StatCard label="Open tickets" value={num(kpis.openTickets)} sub={`${kpis.criticalTickets} critical`} icon={LifeBuoy} tone="rose" />
       </div>
