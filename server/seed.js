@@ -1,0 +1,225 @@
+const bcrypt = require('bcryptjs');
+const { uid } = require('./db');
+
+const FIRST = ['Ahmed','Fatima','Ali','Ayesha','Bilal','Hira','Usman','Zainab','Hassan','Maryam','Omar','Noor','Imran','Sana','Kashif','Rabia','Adnan','Mahnoor','Tariq','Iqra','Salman','Amna','Faisal','Shazia','Naveed','Kiran','Junaid','Asma','Waqas','Hina','Zubair','Farah','Hamza','Laiba','Shahid','Nadia','Adeel','Sobia','Rizwan','Tayyaba','Kamran','Areeba','Danish','Maha','Arslan','Sidra','Muneeb','Anum'];
+const LAST = ['Khan','Ahmed','Ali','Hussain','Iqbal','Sheikh','Malik','Raza','Shah','Qureshi','Butt','Chaudhry','Khan','Mahmood','Aslam','Rafiq','Siddiqui','Farooq','Javed','Anwar'];
+const CITIES = ['Karachi','Hyderabad','Lahore','Islamabad','Rawalpindi','Faisalabad','Multan','Peshawar','Quetta','Sialkot','Gujranwala','Bahawalpur'];
+const AREAS = ['Gulshan-e-Iqbal','DHA Phase 6','Clifton','North Nazimabad','PECHS','Johar Town','Model Town','Bahria Town','F-7 Markaz','G-11','Satellite Town','Wapda Town','Tariq Road','University Road','Cantt','Civil Lines','Old Town','New Town','Airport Road','Main Boulevard'];
+
+function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function rand(min, max) { return Math.floor(Math.random() * (max - min + 1)) + min; }
+function daysAgo(n) { const d = new Date(); d.setDate(d.getDate() - n); return d.toISOString().slice(0, 10); }
+function daysFromNow(n) { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
+function monthKey(offset = 0) { const d = new Date(); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 7); }
+
+function buildSeed() {
+  const hash = (pw) => bcrypt.hashSync(pw, 10);
+
+  const users = [
+    { id: 'usr_admin', name: 'System Administrator', email: 'admin@isparena.com', password: hash('admin123'), role: 'admin', avatar: 'SA', active: true, createdAt: daysAgo(400) },
+    { id: 'usr_manager', name: 'Sara Malik', email: 'manager@isparena.com', password: hash('manager123'), role: 'manager', avatar: 'SM', active: true, createdAt: daysAgo(380) },
+    { id: 'usr_support', name: 'Bilal Ahmed', email: 'support@isparena.com', password: hash('support123'), role: 'support', avatar: 'BA', active: true, createdAt: daysAgo(350) },
+    { id: 'usr_tech', name: 'Usman Tariq', email: 'tech@isparena.com', password: hash('tech123'), role: 'technician', avatar: 'UT', active: true, createdAt: daysAgo(340) },
+    { id: 'usr_tech2', name: 'Hira Shah', email: 'tech2@isparena.com', password: hash('tech123'), role: 'technician', avatar: 'HS', active: true, createdAt: daysAgo(300) },
+  ];
+
+  const plans = [
+    { id: 'pln_10', name: 'Basic 10 Mbps', speed: 10, upload: 5, price: 1499, dataCap: 100, type: 'home', features: ['10 Mbps download','5 Mbps upload','100 GB cap','Free router'], active: true, subscribers: 0 },
+    { id: 'pln_20', name: 'Home 20 Mbps', speed: 20, upload: 10, price: 2199, dataCap: 250, type: 'home', features: ['20 Mbps download','10 Mbps upload','250 GB cap','Free router','24/7 support'], active: true, subscribers: 0 },
+    { id: 'pln_30', name: 'Home 30 Mbps', speed: 30, upload: 15, price: 2999, dataCap: 500, type: 'home', features: ['30 Mbps download','15 Mbps upload','500 GB cap','Free router','Priority support'], active: true, subscribers: 0 },
+    { id: 'pln_50', name: 'Pro 50 Mbps', speed: 50, upload: 25, price: 3999, dataCap: 1000, type: 'home', features: ['50 Mbps download','25 Mbps upload','1 TB cap','Free router + extender','Priority support'], active: true, subscribers: 0 },
+    { id: 'pln_100', name: 'Pro 100 Mbps', speed: 100, upload: 50, price: 5999, dataCap: -1, type: 'home', features: ['100 Mbps download','50 Mbps upload','Unlimited data','Free router + extender','Static IP option'], active: true, subscribers: 0 },
+    { id: 'pln_200', name: 'Fiber 200 Mbps', speed: 200, upload: 100, price: 8999, dataCap: -1, type: 'fiber', features: ['200 Mbps fiber','100 Mbps upload','Unlimited data','ONT + mesh WiFi','Dedicated support'], active: true, subscribers: 0 },
+    { id: 'pln_500', name: 'Fiber 500 Mbps', speed: 500, upload: 250, price: 14999, dataCap: -1, type: 'fiber', features: ['500 Mbps fiber','250 Mbps upload','Unlimited data','ONT + mesh WiFi','Static IP','SLA 99.9%'], active: true, subscribers: 0 },
+    { id: 'pln_1g', name: 'Fiber 1 Gbps', speed: 1000, upload: 500, price: 24999, dataCap: -1, type: 'fiber', features: ['1 Gbps fiber','500 Mbps upload','Unlimited data','ONT + mesh WiFi','Static IP','SLA 99.95%','Dedicated manager'], active: true, subscribers: 0 },
+    { id: 'pln_biz50', name: 'Business 50 Mbps', speed: 50, upload: 50, price: 9999, dataCap: -1, type: 'business', features: ['50/50 Mbps symmetric','Unlimited data','Static IP','SLA 99.5%','Business support'], active: true, subscribers: 0 },
+    { id: 'pln_biz100', name: 'Business 100 Mbps', speed: 100, upload: 100, price: 17999, dataCap: -1, type: 'business', features: ['100/100 Mbps symmetric','Unlimited data','Static IP','SLA 99.9%','Business support'], active: true, subscribers: 0 },
+    { id: 'pln_biz1g', name: 'Enterprise 1 Gbps', speed: 1000, upload: 1000, price: 49999, dataCap: -1, type: 'business', features: ['1/1 Gbps symmetric','Unlimited data','/29 subnet','SLA 99.95%','Dedicated manager'], active: true, subscribers: 0 },
+    { id: 'pln_student', name: 'Student 15 Mbps', speed: 15, upload: 7, price: 999, dataCap: 150, type: 'home', features: ['15 Mbps download','7 Mbps upload','150 GB cap','Free router'], active: true, subscribers: 0 },
+  ];
+
+  const customers = [];
+  const subscriptions = [];
+  const invoices = [];
+  const payments = [];
+  const usage = [];
+
+  for (let i = 0; i < 48; i++) {
+    const first = pick(FIRST); const last = pick(LAST);
+    const name = `${first} ${last}`;
+    const city = pick(CITIES); const area = pick(AREAS);
+    const statusRoll = Math.random();
+    const status = statusRoll < 0.78 ? 'active' : statusRoll < 0.88 ? 'suspended' : statusRoll < 0.95 ? 'pending' : 'churned';
+    const plan = pick(plans);
+    const custId = `cus_${String(i + 1).padStart(4, '0')}`;
+    const joinDate = daysAgo(rand(20, 600));
+    const cust = {
+      id: custId,
+      name,
+      email: `${first.toLowerCase()}.${last.toLowerCase()}${i}@example.com`,
+      phone: `03${rand(0, 9)}${rand(10000000, 99999999)}`,
+      cnic: `${rand(10000, 99999)}-${rand(1000000, 9999999)}-${rand(1, 9)}`,
+      city, area,
+      address: `${rand(1, 400)}, ${area}, ${city}`,
+      status,
+      joinDate,
+      planId: plan.id,
+      balance: 0,
+      notes: '',
+    };
+    customers.push(cust);
+
+    const subId = `sub_${String(i + 1).padStart(4, '0')}`;
+    subscriptions.push({
+      id: subId,
+      customerId: custId,
+      planId: plan.id,
+      status: status === 'active' ? 'active' : status === 'suspended' ? 'suspended' : status === 'churned' ? 'cancelled' : 'pending',
+      installDate: joinDate,
+      routerModel: pick(['TP-Link Archer C6','Huawei HG8145X6','ZTE F6600','D-Link DIR-825','MikroTik hAP ax3']),
+      ipAddress: `10.${rand(0, 20)}.${rand(0, 255)}.${rand(2, 254)}`,
+      ontSerial: `ONT${rand(100000, 999999)}`,
+      bandwidthUsed: rand(5, 95),
+    });
+
+    // 6 months of invoices per customer (last 6 months)
+    for (let m = 5; m >= 0; m--) {
+      const invId = `inv_${custId.slice(4)}_m${m}`;
+      const issueDate = monthKey(m) + '-05';
+      const dueDate = monthKey(m) + '-20';
+      const amount = plan.price;
+      let invStatus = 'paid';
+      if (m === 0) {
+        const r = Math.random();
+        invStatus = r < 0.55 ? 'paid' : r < 0.8 ? 'pending' : 'overdue';
+      } else if (m === 1 && Math.random() < 0.15) invStatus = 'overdue';
+      const paidAmount = invStatus === 'paid' ? amount : invStatus === 'overdue' && Math.random() < 0.5 ? Math.floor(amount * 0.5) : 0;
+      invoices.push({
+        id: invId,
+        customerId: custId,
+        planId: plan.id,
+        month: monthKey(m),
+        issueDate, dueDate,
+        amount, paidAmount,
+        status: invStatus,
+        method: invStatus === 'paid' ? pick(['JazzCash','EasyPaisa','Bank Transfer','Card','Cash']) : null,
+        createdAt: issueDate,
+      });
+      if (paidAmount > 0) {
+        payments.push({
+          id: uid('pay'),
+          invoiceId: invId,
+          customerId: custId,
+          amount: paidAmount,
+          method: pick(['JazzCash','EasyPaisa','Bank Transfer','Card','Cash']),
+          date: dueDate,
+          reference: `TXN${rand(100000, 999999)}`,
+        });
+      }
+    }
+
+    // usage last 30 days aggregated weekly
+    const weekly = [];
+    for (let w = 0; w < 8; w++) {
+      weekly.push({ week: `W${w + 1}`, download: rand(20, 400), upload: rand(5, 120) });
+    }
+    usage.push({ id: uid('use'), customerId: custId, weekly, totalDownload: weekly.reduce((s, x) => s + x.download, 0), totalUpload: weekly.reduce((s, x) => s + x.upload, 0) });
+  }
+
+  // customer portal user linked to first active customer
+  const portalCust = customers.find((c) => c.status === 'active');
+  users.push({
+    id: 'usr_customer', name: portalCust.name, email: 'customer@isparena.com', password: hash('customer123'),
+    role: 'customer', avatar: portalCust.name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
+    customerId: portalCust.id, active: true, createdAt: daysAgo(200),
+  });
+
+  const tickets = [
+    { id: 'tkt_0001', customerId: customers[0].id, subject: 'Slow internet in evenings', category: 'Speed', priority: 'high', status: 'open', assignee: 'usr_support', createdAt: daysAgo(1), updatedAt: daysAgo(0), description: 'Speed drops below 5 Mbps after 7pm daily. Router restarted multiple times.', messages: [{ from: 'customer', text: 'Speed drops below 5 Mbps after 7pm daily.', date: daysAgo(1) }] },
+    { id: 'tkt_0002', customerId: customers[1].id, subject: 'No connection since morning', category: 'Outage', priority: 'critical', status: 'in_progress', assignee: 'usr_tech', createdAt: daysAgo(0), updatedAt: daysAgo(0), description: 'Complete outage, ONT light red. Area also affected.', messages: [{ from: 'customer', text: 'No internet since 8am.', date: daysAgo(0) }, { from: 'support', text: 'Technician dispatched. ETA 2 hours.', date: daysAgo(0) }] },
+    { id: 'tkt_0003', customerId: customers[2].id, subject: 'Upgrade to 100 Mbps', category: 'Billing', priority: 'low', status: 'resolved', assignee: 'usr_support', createdAt: daysAgo(5), updatedAt: daysAgo(3), description: 'Wants to upgrade plan from 50 to 100 Mbps.', messages: [{ from: 'customer', text: 'Please upgrade my plan.', date: daysAgo(5) }, { from: 'support', text: 'Upgraded. New plan active from next cycle.', date: daysAgo(3) }] },
+    { id: 'tkt_0004', customerId: customers[3].id, subject: 'Router WiFi coverage issue', category: 'Hardware', priority: 'medium', status: 'open', assignee: null, createdAt: daysAgo(2), updatedAt: daysAgo(2), description: 'WiFi weak in bedroom, wants extender.', messages: [{ from: 'customer', text: 'WiFi weak in bedroom.', date: daysAgo(2) }] },
+    { id: 'tkt_0005', customerId: customers[4].id, subject: 'Invoice amount incorrect', category: 'Billing', priority: 'medium', status: 'in_progress', assignee: 'usr_manager', createdAt: daysAgo(3), updatedAt: daysAgo(1), description: 'Charged for full month despite mid-month upgrade.', messages: [{ from: 'customer', text: 'Invoice shows full month charge.', date: daysAgo(3) }] },
+    { id: 'tkt_0006', customerId: customers[5].id, subject: 'New connection request', category: 'Sales', priority: 'low', status: 'open', assignee: null, createdAt: daysAgo(0), updatedAt: daysAgo(0), description: 'Interested in Fiber 200 Mbps for home office.', messages: [{ from: 'customer', text: 'Interested in Fiber 200 Mbps.', date: daysAgo(0) }] },
+  ];
+  for (let i = 6; i < 24; i++) {
+    const c = pick(customers);
+    tickets.push({
+      id: `tkt_${String(i + 1).padStart(4, '0')}`,
+      customerId: c.id,
+      subject: pick(['Frequent disconnections','High ping in games','Need static IP','Change address','Pause connection for 1 month','Router replacement','Data cap exceeded','Payment not reflected']),
+      category: pick(['Speed','Outage','Billing','Hardware','Sales','Network']),
+      priority: pick(['low','medium','high','critical']),
+      status: pick(['open','in_progress','resolved','closed']),
+      assignee: pick(['usr_support','usr_tech','usr_tech2','usr_manager', null]),
+      createdAt: daysAgo(rand(0, 20)),
+      updatedAt: daysAgo(rand(0, 5)),
+      description: 'Customer reported issue via portal. Requires investigation.',
+      messages: [{ from: 'customer', text: 'Please look into this issue.', date: daysAgo(rand(0, 10)) }],
+    });
+  }
+
+  const nodes = [
+    { id: 'nod_01', name: 'Karachi POP-1 (Gulshan)', city: 'Karachi', type: 'POP', capacity: 10, used: 7.2, status: 'online', uptime: 99.95, customers: 1420, lastCheck: new Date().toISOString() },
+    { id: 'nod_02', name: 'Karachi POP-2 (DHA)', city: 'Karachi', type: 'POP', capacity: 10, used: 8.1, status: 'online', uptime: 99.9, customers: 1280, lastCheck: new Date().toISOString() },
+    { id: 'nod_03', name: 'Hyderabad POP-1', city: 'Hyderabad', type: 'POP', capacity: 5, used: 3.4, status: 'online', uptime: 99.92, customers: 860, lastCheck: new Date().toISOString() },
+    { id: 'nod_04', name: 'Lahore POP-1 (Johar Town)', city: 'Lahore', type: 'POP', capacity: 10, used: 6.8, status: 'online', uptime: 99.88, customers: 1150, lastCheck: new Date().toISOString() },
+    { id: 'nod_05', name: 'Islamabad POP-1 (F-7)', city: 'Islamabad', type: 'POP', capacity: 10, used: 5.9, status: 'online', uptime: 99.97, customers: 980, lastCheck: new Date().toISOString() },
+    { id: 'nod_06', name: 'Rawalpindi POP-1', city: 'Rawalpindi', type: 'POP', capacity: 5, used: 2.1, status: 'degraded', uptime: 98.5, customers: 540, lastCheck: new Date().toISOString() },
+    { id: 'nod_07', name: 'Faisalabad POP-1', city: 'Faisalabad', type: 'POP', capacity: 5, used: 3.0, status: 'online', uptime: 99.8, customers: 620, lastCheck: new Date().toISOString() },
+    { id: 'nod_08', name: 'Multan POP-1', city: 'Multan', type: 'POP', capacity: 5, used: 1.8, status: 'offline', uptime: 96.2, customers: 410, lastCheck: new Date().toISOString() },
+    { id: 'nod_09', name: 'Peshawar POP-1', city: 'Peshawar', type: 'POP', capacity: 5, used: 2.6, status: 'online', uptime: 99.7, customers: 480, lastCheck: new Date().toISOString() },
+    { id: 'nod_10', name: 'Core Router KHI-CORE-01', city: 'Karachi', type: 'Core', capacity: 100, used: 42, status: 'online', uptime: 99.99, customers: 0, lastCheck: new Date().toISOString() },
+    { id: 'nod_11', name: 'Core Router ISB-CORE-01', city: 'Islamabad', type: 'Core', capacity: 100, used: 38, status: 'online', uptime: 99.99, customers: 0, lastCheck: new Date().toISOString() },
+    { id: 'nod_12', name: 'Backbone KHI-ISB Link', city: 'Karachi–Islamabad', type: 'Backbone', capacity: 40, used: 18, status: 'online', uptime: 99.98, customers: 0, lastCheck: new Date().toISOString() },
+  ];
+
+  const jobs = [
+    { id: 'job_0001', title: 'New fiber installation — Gulshan', customerId: customers[0].id, technicianId: 'usr_tech', type: 'installation', status: 'scheduled', date: daysFromNow(1), priority: 'high', notes: 'ONT + mesh WiFi install' },
+    { id: 'job_0002', title: 'Outage repair — Rawalpindi POP', customerId: null, technicianId: 'usr_tech2', type: 'maintenance', status: 'in_progress', date: daysAgo(0), priority: 'critical', notes: 'Fiber cut suspected near Sat Town' },
+    { id: 'job_0003', title: 'Router replacement — DHA', customerId: customers[1].id, technicianId: 'usr_tech', type: 'repair', status: 'completed', date: daysAgo(2), priority: 'medium', notes: 'Replaced faulty router' },
+    { id: 'job_0004', title: 'Site survey — Bahria Town', customerId: customers[2].id, technicianId: 'usr_tech2', type: 'survey', status: 'scheduled', date: daysFromNow(3), priority: 'low', notes: 'Check duct availability' },
+  ];
+  for (let i = 4; i < 16; i++) {
+    jobs.push({
+      id: `job_${String(i + 1).padStart(4, '0')}`,
+      title: pick(['Installation visit','Router swap','Fiber repair','Signal test','ONT replacement','Cable laying','Customer relocation']),
+      customerId: pick(customers).id,
+      technicianId: pick(['usr_tech','usr_tech2']),
+      type: pick(['installation','repair','maintenance','survey']),
+      status: pick(['scheduled','in_progress','completed']),
+      date: daysFromNow(rand(-3, 7)),
+      priority: pick(['low','medium','high']),
+      notes: '',
+    });
+  }
+
+  const notifications = [
+    { id: uid('ntf'), title: 'Outage in Multan POP', message: 'Multan POP-1 is offline. Field team notified.', type: 'outage', read: false, date: new Date().toISOString() },
+    { id: uid('ntf'), title: '12 invoices overdue', message: '12 invoices are overdue this month. Follow up required.', type: 'billing', read: false, date: new Date().toISOString() },
+    { id: uid('ntf'), title: 'High utilization — Karachi POP-2', message: 'Karachi POP-2 at 81% capacity. Consider expansion.', type: 'network', read: true, date: daysAgo(1) },
+    { id: uid('ntf'), title: 'New ticket: No connection', message: 'Critical ticket tkt_0002 opened.', type: 'ticket', read: false, date: new Date().toISOString() },
+  ];
+
+  const settings = {
+    companyName: 'ISP Arena Pvt Ltd',
+    tagline: 'Fast. Reliable. Connected.',
+    currency: 'PKR',
+    taxRate: 16,
+    billingDay: 5,
+    supportEmail: 'support@isparena.com',
+    supportPhone: '0800-1234567',
+    address: 'Office 12, Shahrah-e-Faisal, Karachi, Pakistan',
+    maintenanceMode: false,
+  };
+
+  return { users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings };
+}
+
+if (require.main === module) {
+  const { writeDB } = require('./db');
+  writeDB(buildSeed());
+  console.log('Seeded database successfully.');
+}
+
+module.exports = { buildSeed };
