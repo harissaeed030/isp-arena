@@ -341,12 +341,19 @@ function buildSeed() {
   ];
   for (const u of users) { if (!u.tenantId) u.tenantId = 'tnt_default'; if (!u.branchId) u.branchId = 'brn_main'; if (u.tokenVersion === undefined) u.tokenVersion = 0; }
   for (const c of customers) { if (!c.tenantId) c.tenantId = 'tnt_default'; if (!c.branchId) c.branchId = c.city === 'Lahore' ? 'brn_lhr' : 'brn_main'; }
-  const stamped = { invoices, payments, tickets, jobs, leads, expenses, inventory, nodes, notifications, usage, auditLog };
+  const stamped = {
+    subscriptions, invoices, payments, tickets, jobs, leads, expenses,
+    inventory, nodes, notifications, usage, auditLog,
+  };
   for (const records of Object.values(stamped)) {
     for (const rec of records) { if (!rec.tenantId) rec.tenantId = 'tnt_default'; if (!rec.branchId) rec.branchId = 'brn_main'; }
   }
 
-  return { tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, suspensionLog: [], reminders: [] };
+  return {
+    tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets,
+    nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog,
+    suspensionLog: [], reminders: [], passwordResets: [], sessions: [], schemaVersion: 3,
+  };
 }
 
 if (require.main === module) {

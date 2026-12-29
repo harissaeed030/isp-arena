@@ -44,6 +44,21 @@ test('a corrupt database is quarantined, never silently reseeded', () => {
   assert.match(fs.readFileSync(path.join(tmpDir, quarantined[0]), 'utf8'), /"users"/, 'original bytes preserved');
 });
 
+test('valid JSON with a failing migration is preserved, not quarantined', () => {
+  const db = buildSeed();
+  // Valid JSON, but a collection is not iterable: migrateJSON will throw.
+  db.customers = 42;
+  writeDB(db);
+  const before = fs.readFileSync(process.env.ISP_DB_FILE, 'utf8');
+  const quarantinedBefore = fs.readdirSync(tmpDir).filter((f) => f.startsWith('db.json.corrupt-')).length;
+
+  assert.throws(() => readDB(), /migration\/backfill failed/i);
+  assert.equal(fs.existsSync(process.env.ISP_DB_FILE), true, 'valid file is still in place');
+  assert.equal(fs.readFileSync(process.env.ISP_DB_FILE, 'utf8'), before, 'bytes untouched');
+  const quarantinedAfter = fs.readdirSync(tmpDir).filter((f) => f.startsWith('db.json.corrupt-')).length;
+  assert.equal(quarantinedAfter, quarantinedBefore, 'migration failures never quarantine data');
+});
+
 test('SQLite migrations record checksums and reject drift', () => {
   const applied = sqlite.migrate({ silent: true });
   assert.ok(applied.length >= 1);

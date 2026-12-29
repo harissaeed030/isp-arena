@@ -175,3 +175,67 @@ test('expired or forged cookies never authenticate', async () => {
   const res = await fetch(`${base}/api/auth/me`, { headers: { Cookie: cookieHeader(jar) } });
   assert.equal(res.status, 401);
 });
+
+
+test('strict Origin policy rejects missing and foreign origins for cookie mutations', async () => {
+  process.env.CSRF_REQUIRE_ORIGIN = 'true';
+  try {
+    const { jar, body } = await login();
+    const headers = {
+      Cookie: cookieHeader(jar),
+      'Content-Type': 'application/json',
+      'X-CSRF-Token': jar.isp_csrf.value,
+    };
+
+    const missing = await fetch(`${base}/api/auth/logout`, { method: 'POST', headers, body: '{}' });
+    assert.equal(missing.status, 403);
+    assert.match((await missing.json()).error, /Origin header required/);
+
+    const foreign = await fetch(`${base}/api/auth/logout`, {
+      method: 'POST', headers: { ...headers, Origin: 'https://evil.example' }, body: '{}',
+    });
+    assert.equal(foreign.status, 403);
+    assert.match((await foreign.json()).error, /Cross-origin/);
+
+    const sameOrigin = await fetch(`${base}/api/auth/logout`, {
+      method: 'POST', headers: { ...headers, Origin: base }, body: '{}',
+    });
+    assert.equal(sameOrigin.status, 200);
+
+    const crossSite = await fetch(`${base}/api/auth/logout`, {
+      method: 'POST',
+      headers: { ...headers, Origin: base, 'Sec-Fetch-Site': 'cross-site' },
+      body: '{}',
+    });
+    assert.equal(crossSite.status, 403);
+    assert.match((await crossSite.json()).error, /Cross-site/);
+
+    const sameSite = await fetch(`${base}/api/auth/logout`, {
+      method: 'POST',
+      headers: { ...headers, Origin: base, 'Sec-Fetch-Site': 'same-site' },
+      body: '{}',
+    });
+    assert.equal(sameSite.status, 403, 'a sibling subdomain is not the same origin');
+
+    // Bearer clients keep working without any Origin header.
+    const bearer = await fetch(`${base}/api/auth/logout`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${body.token}`, 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal(bearer.status, 200);
+  } finally {
+    delete process.env.CSRF_REQUIRE_ORIGIN;
+  }
+});
+
+test('a valid Origin without the CSRF header is still rejected', async () => {
+  const { jar } = await login();
+  const res = await fetch(`${base}/api/auth/logout`, {
+    method: 'POST',
+    headers: { Cookie: cookieHeader(jar), 'Content-Type': 'application/json', Origin: base },
+    body: '{}',
+  });
+  assert.equal(res.status, 403);
+  assert.match((await res.json()).error, /CSRF/);
+});

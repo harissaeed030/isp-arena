@@ -11,7 +11,7 @@ const DB_FILE = process.env.ISP_DB_FILE || path.join(DATA_DIR, 'db.json');
 const REQUIRED_COLLECTIONS = [
   'users', 'plans', 'customers', 'subscriptions', 'invoices', 'payments', 'tickets',
   'nodes', 'jobs', 'notifications', 'usage', 'settings', 'expenses', 'leads',
-  'inventory', 'auditLog', 'reminders', 'suspensionLog',
+  'inventory', 'auditLog', 'reminders', 'suspensionLog', 'passwordResets', 'sessions',
 ];
 
 function ensureDir() {
@@ -46,32 +46,143 @@ function backfillDefaults(db) {
   return changed;
 }
 
-function readDB() {
-  ensureDir();
-  if (!fs.existsSync(DB_FILE)) {
-    const { buildSeed } = require('./seed');
-    const seed = buildSeed();
-    writeDB(seed);
-    return seed;
+// ---- inter-process write lock ------------------------------------------------
+// The JSON store is a single file: read-modify-write cycles must be serialized
+// across processes, otherwise two workers can lose each other's updates. The lock
+// is an O_EXCL file with a stale-lock takeover and a bounded wait.
+const LOCK_RETRY_MS = Number(process.env.ISP_DB_LOCK_RETRY_MS || 10);
+const LOCK_TIMEOUT_MS = Number(process.env.ISP_DB_LOCK_TIMEOUT_MS || 5000);
+const LOCK_STALE_MS = Number(process.env.ISP_DB_LOCK_STALE_MS || 10000);
+const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+let lockHeldInProcess = false;
+
+function sleepSync(ms) {
+  // Atomics.wait is the only synchronous sleep available in Node main threads.
+  try { Atomics.wait(sleepBuffer, 0, 0, ms); } catch { /* ignore */ }
+}
+
+function lockFilePath() { return `${DB_FILE}.lock`; }
+
+function acquireFileLock() {
+  const lock = lockFilePath();
+  const started = Date.now();
+  for (;;) {
+    try {
+      const fd = fs.openSync(lock, 'wx', 0o600);
+      try {
+        fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+      } finally { fs.closeSync(fd); }
+      return lock;
+    } catch (err) {
+      if (err.code !== 'EEXIST') throw err;
+      // Break a lock left behind by a crashed process.
+      try {
+        const stat = fs.statSync(lock);
+        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+          fs.unlinkSync(lock);
+          continue;
+        }
+      } catch { continue; }
+      if (Date.now() - started > LOCK_TIMEOUT_MS) {
+        throw new Error(
+          `Timed out after ${LOCK_TIMEOUT_MS}ms waiting for the database lock (${lock}). `
+          + 'Another process may be stuck; remove the lock file only after confirming no writer is running.'
+        );
+      }
+      sleepSync(LOCK_RETRY_MS);
+    }
   }
+}
+
+function releaseFileLock(lock) {
+  try { fs.unlinkSync(lock); } catch { /* already released */ }
+}
+
+function withDBLock(fn) {
+  // updateDB -> readDB re-enters; the in-process flag keeps that from deadlocking.
+  if (lockHeldInProcess) return fn();
+  ensureDir();
+  const lock = acquireFileLock();
+  lockHeldInProcess = true;
   try {
-    const db = JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+    return fn();
+  } finally {
+    lockHeldInProcess = false;
+    releaseFileLock(lock);
+  }
+}
+
+function quarantineCorrupt(err) {
+  // Only a parse failure reaches here: the bytes are not a database, so keeping
+  // them under the active name would make every later boot fail the same way.
+  const quarantine = `${DB_FILE}.corrupt-${Date.now()}`;
+  try { fs.renameSync(DB_FILE, quarantine); } catch { /* keep original if rename fails */ }
+  throw new Error(
+    `Database file is unreadable (${err.message}). It was moved to ${quarantine} instead of being replaced with seed data. Restore a verified backup with "node server/cli.js restore".`
+  );
+}
+
+function parseOrQuarantine() {
+  try {
+    return JSON.parse(fs.readFileSync(DB_FILE, 'utf8'));
+  } catch (err) {
+    quarantineCorrupt(err);
+  }
+  return null; // unreachable: quarantineCorrupt always throws
+}
+
+// Returns true when the parsed copy needed normalisation (additive defaults or
+// tenant backfill). Persisting only happens under the lock.
+function normalize(db, { persist }) {
+  try {
     let changed = ensureShape(db);
     const { migrateJSON } = require('./tenancy');
     if (migrateJSON(db)) changed = true;
     if (backfillDefaults(db)) changed = true;
-    if (changed) writeDB(db);
-    return db;
+    if (changed && persist) writeDB(db);
+    return changed;
   } catch (err) {
-    // Never overwrite a database we failed to parse: that converts a recoverable
-    // corruption (or a bad deploy) into silent data loss. Move it aside and fail
-    // loudly so an operator can restore a verified backup.
-    const quarantine = `${DB_FILE}.corrupt-${Date.now()}`;
-    try { fs.renameSync(DB_FILE, quarantine); } catch { /* keep original if rename fails */ }
     throw new Error(
-      `Database file is unreadable (${err.message}). It was moved to ${quarantine} instead of being replaced with seed data. Restore a verified backup with "node server/cli.js restore".`
+      `Database migration/backfill failed (${err.message}). The existing database was left untouched; fix the migration and retry.`
     );
   }
+}
+
+function readDB() {
+  ensureDir();
+  if (!fs.existsSync(DB_FILE)) {
+    return withDBLock(() => {
+      if (!fs.existsSync(DB_FILE)) {
+        const { buildSeed } = require('./seed');
+        const seed = buildSeed();
+        writeDB(seed);
+        return seed;
+      }
+      const db = parseOrQuarantine();
+      normalize(db, { persist: true });
+      return db;
+    });
+  }
+
+  // Fast path: reads must not queue behind a slow writer. Atomic rename means a
+  // reader always sees a complete file; staleness is bounded by one write.
+  const db = parseOrQuarantine();
+  let changed = false;
+  try {
+    changed = normalize(db, { persist: false });
+  } catch (err) {
+    // Migration/backfill failures are reported as-is, never as corruption.
+    throw err;
+  }
+  if (!changed) return db;
+
+  // Normalisation is needed, so redo it under the lock against a fresh copy to
+  // avoid clobbering a concurrent writer.
+  return withDBLock(() => {
+    const fresh = parseOrQuarantine();
+    normalize(fresh, { persist: true });
+    return fresh;
+  });
 }
 
 // Atomic replace: write a private temp file, fsync it, then rename over the live
@@ -93,10 +204,13 @@ function writeDB(db) {
 }
 
 function updateDB(mutator) {
-  const db = readDB();
-  const result = mutator(db);
-  writeDB(db);
-  return result;
+  // Lock covers read -> mutate -> write, so concurrent processes cannot lose updates.
+  return withDBLock(() => {
+    const db = readDB();
+    const result = mutator(db);
+    writeDB(db);
+    return result;
+  });
 }
 
 function uid(prefix = 'id') {

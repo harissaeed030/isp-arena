@@ -24,12 +24,28 @@ Node **≥ 22.22.2** (`node:sqlite` + the test toolchain). The Dockerfile uses `
 | `CORS_ORIGINS` | if SPA on another origin | comma-separated allowlist (credentials enabled) |
 | `FRAME_ANCESTORS` | if embedded | CSP `frame-ancestors` value |
 | `TRUST_PROXY` | `1` behind nginx | number of trusted hops; never `true` |
-| `RATE_LIMIT_STORE` | `sqlite` for multi-instance | shared counters |
+| `RATE_LIMIT_STORE` | `sqlite` for multi-instance | shared counters; production fails if SQLite is unavailable |
+| `CSRF_REQUIRE_ORIGIN` | optional | default true in production; rejects cookie requests without a matching Origin |
+| `PUBLIC_ORIGIN` | recommended | canonical origin used by the CSRF Origin check |
+| `ISP_DB_LOCK_TIMEOUT_MS` / `ISP_DB_LOCK_STALE_MS` | optional | JSON store lock wait (5s) and stale takeover (10s) |
 | `JSON_BODY_LIMIT` | optional | request body cap (default `1mb`) |
 | `ISP_DATA_DIR` / `ISP_DB_FILE` / `ISP_SQLITE_PATH` | optional | data locations |
 | `SMTP_*`, `TWILIO_*`, `WHATSAPP_*` | optional | integrations; absent = disabled |
 
 Secrets are never logged or returned by the API (tokens are masked).
+
+### Production checklist
+
+- [ ] `NODE_ENV=production`, `JWT_SECRET` ≥ 32 random chars, TLS terminated at the proxy
+- [ ] `TRUST_PROXY=1` (exact hop count, never `true`) and a real client-IP header from the proxy
+- [ ] `PUBLIC_ORIGIN=https://your.domain` (and/or `CORS_ORIGINS`) so cookie Origin checks pass
+- [ ] `CSRF_REQUIRE_ORIGIN=true` (implicit in production) verified from a browser
+- [ ] `RATE_LIMIT_STORE=sqlite` for multiple instances; startup must fail if unavailable (expected)
+- [ ] `FRAME_ANCESTORS` set only if the app is embedded
+- [ ] `node server/cli.js migrate && node server/cli.js integrity && npm run preflight`
+- [ ] `node server/cli.js backup` immediately before and after the upgrade; verify the checksum
+- [ ] No `.lock` file left behind; `/data` owned by the service user (0600 database)
+- [ ] One instance only when using the JSON store without a shared filesystem
 
 ## 0.2 Preflight (always)
 

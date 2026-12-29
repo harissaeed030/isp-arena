@@ -67,7 +67,7 @@
 
 ## Sessions and CSRF
 
-Browser sessions use an `HttpOnly`, `Secure`-in-production, `SameSite=Lax` cookie; the SPA never persists a bearer token. Cookie-authenticated mutations require a double-submit `X-CSRF-Token` and a same-origin `Origin`; bearer clients are exempt. Every JWT has a random `jti`, `tokenVersion` revokes all devices, and logout clears cookies. Full details: [AUTHENTICATION.md](AUTHENTICATION.md).
+Browser sessions use an `HttpOnly`, `Secure`-in-production, `SameSite=Lax` cookie; the SPA never persists a bearer token. Cookie-authenticated mutations require a double-submit `X-CSRF-Token` and a same-origin `Origin`. In production (`CSRF_REQUIRE_ORIGIN` defaults to true) a **missing** `Origin` is rejected for cookie requests, `Sec-Fetch-Site` values other than `same-origin`/`none` are rejected, and the origin host must match `Host`, `CORS_ORIGINS` or `PUBLIC_ORIGIN`. Bearer clients are exempt (browsers never attach them automatically) and keep working unchanged. Every JWT has a random `jti`, `tokenVersion` revokes all devices, and logout clears cookies. Full details: [AUTHENTICATION.md](AUTHENTICATION.md).
 
 ## Content Security Policy
 
@@ -75,7 +75,7 @@ Browser sessions use an `HttpOnly`, `Secure`-in-production, `SameSite=Lax` cooki
 
 ## Rate limiting
 
-Counters live behind a store abstraction: in-process memory (single instance) or SQLite (`RATE_LIMIT_STORE=sqlite`) with an atomic UPSERT so multiple processes sharing the database enforce one limit. Login, account-wide login, password reset, payments, reminders and integration tests are limited; IP keys trust the proxy only up to `TRUST_PROXY` hops.
+Counters live behind a store abstraction: in-process memory (single instance) or SQLite (`RATE_LIMIT_STORE=sqlite`) with an atomic UPSERT so multiple processes sharing the database enforce one limit. If SQLite is requested but unavailable, **production refuses to start** (no silent downgrade to per-process limits); development keeps the warned memory fallback. Login, account-wide login, password reset, payments, reminders and integration tests are limited; IP keys trust the proxy only up to `TRUST_PROXY` hops.
 
 ## Staff directory and audit isolation
 

@@ -21,6 +21,10 @@ function createApp({ bootstrapDb = true } = {}) {
       console.error('bootstrap failed:', err.message);
     }
   }
+  // Fail fast on a misconfigured shared limiter instead of running with
+  // per-process counters behind a load balancer.
+  if (process.env.NODE_ENV === 'production') require('./middleware/rate-store').getStore();
+
   const app = express();
   // Trust exactly as many proxy hops as configured. `true` would let any client spoof
   // X-Forwarded-For and dodge the IP rate limiter, so the default is one hop in

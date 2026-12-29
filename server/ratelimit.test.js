@@ -89,3 +89,48 @@ test('independent accounts keep independent buckets', async () => {
     server.close();
   }
 });
+
+
+test('sqlite mode refuses a memory fallback in production', () => {
+  const sqliteModule = require('./db/sqlite');
+  const original = sqliteModule.isAvailable;
+  const previousEnv = process.env.NODE_ENV;
+  const store = require('./middleware/rate-store');
+  sqliteModule.isAvailable = () => false;
+  try {
+    store.resetStoreForTests();
+    process.env.NODE_ENV = 'production';
+    assert.throws(() => store.getStore(), /Refusing to start with per-process rate limits/);
+
+    // Development keeps the documented, intentional fallback.
+    store.resetStoreForTests();
+    process.env.NODE_ENV = 'test';
+    assert.ok(store.getStore() instanceof MemoryStore);
+  } finally {
+    sqliteModule.isAvailable = original;
+    process.env.NODE_ENV = previousEnv;
+    store.resetStoreForTests();
+  }
+});
+
+test('app startup fails fast when production asks for sqlite limits without sqlite', () => {
+  const sqliteModule = require('./db/sqlite');
+  const store = require('./middleware/rate-store');
+  const original = sqliteModule.isAvailable;
+  const previousEnv = process.env.NODE_ENV;
+  const previousSecret = process.env.JWT_SECRET;
+  sqliteModule.isAvailable = () => false;
+  try {
+    store.resetStoreForTests();
+    process.env.NODE_ENV = 'production';
+    process.env.JWT_SECRET = 'test-only-secret-value-32-chars-long';
+    const { createApp } = require('./app');
+    assert.throws(() => createApp({ bootstrapDb: false }), /Refusing to start with per-process rate limits/);
+  } finally {
+    sqliteModule.isAvailable = original;
+    process.env.NODE_ENV = previousEnv;
+    if (previousSecret === undefined) delete process.env.JWT_SECRET;
+    else process.env.JWT_SECRET = previousSecret;
+    store.resetStoreForTests();
+  }
+});

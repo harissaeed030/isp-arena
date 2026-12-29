@@ -88,21 +88,52 @@ function tokensMatch(a, b) {
  * Bearer-authenticated requests are exempt: browsers never attach those headers
  * automatically, so they are not forgeable cross-site.
  */
+function originRequired() {
+  if (process.env.CSRF_REQUIRE_ORIGIN !== undefined) return process.env.CSRF_REQUIRE_ORIGIN === 'true';
+  return process.env.NODE_ENV === 'production';
+}
+
+function allowedOriginHosts(req) {
+  const hosts = new Set();
+  if (req.headers.host) hosts.add(req.headers.host);
+  for (const raw of (process.env.CORS_ORIGINS || '').split(',')) {
+    const value = raw.trim();
+    if (!value) continue;
+    try { hosts.add(new URL(value).host); } catch { /* ignore malformed entries */ }
+  }
+  if (process.env.PUBLIC_ORIGIN) {
+    try { hosts.add(new URL(process.env.PUBLIC_ORIGIN).host); } catch { /* ignore */ }
+  }
+  return hosts;
+}
+
 function csrfProtection(req, res, next) {
   if (SAFE_METHODS.has(req.method)) return next();
   if (/^Bearer /i.test(req.headers.authorization || '')) return next();
   const cookies = parseCookies(req.headers.cookie);
   if (!cookies[SESSION_COOKIE]) return next(); // no cookie session to protect
+
+  // Sec-Fetch-Site is sent by current browsers and cannot be forged by page
+  // scripts. `same-site` is a different origin (subdomain), so treat it as cross.
+  const fetchSite = req.headers['sec-fetch-site'];
+  if (fetchSite && !['same-origin', 'none'].includes(String(fetchSite))) {
+    return res.status(403).json({ error: 'Cross-site request rejected.' });
+  }
+
   const origin = req.headers.origin;
+  const hosts = allowedOriginHosts(req);
   if (origin) {
     let originHost = null;
     try { originHost = new URL(origin).host; } catch { originHost = null; }
-    const allowlist = (process.env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)
-      .map((o) => { try { return new URL(o).host; } catch { return null; } });
-    if (originHost && originHost !== req.headers.host && !allowlist.includes(originHost)) {
+    if (!originHost || !hosts.has(originHost)) {
       return res.status(403).json({ error: 'Cross-origin request rejected.' });
     }
+  } else if (originRequired()) {
+    // A browser always sends Origin on cross-origin and same-origin fetch
+    // mutations; its absence means a non-browser client, which must use Bearer.
+    return res.status(403).json({ error: 'Origin header required for cookie-authenticated requests. Use a bearer token for scripts.' });
   }
+
   if (!tokensMatch(req.headers[CSRF_HEADER], cookies[CSRF_COOKIE])) {
     return res.status(403).json({ error: 'CSRF token missing or invalid. Reload the page and retry.' });
   }
