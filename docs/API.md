@@ -154,6 +154,16 @@ curl -s -X POST localhost:4000/api/radius/users \
 curl -s -X POST localhost:4000/api/backups -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
 
+## OpenAPI document
+
+`GET /api/openapi.json` (admin/manager) returns an OpenAPI 3.1 document **generated from the
+live Express router stack** — every documented operation exists, and every API operation is
+documented. Authentication requirements are derived from the real `authRequired` middleware,
+not hand-maintained. It is explicitly labelled `x-schema-completeness: routes-only`: paths,
+methods, tags, summaries and auth are covered; request/response bodies are not yet described.
+
+Offline generation for SDK/CI use: `npm run openapi` (writes to stdout).
+
 ## Tenancy headers
 
 Super admins may scope any request with `?tenantId=<id>` or `X-Tenant-Id: <id>`.
