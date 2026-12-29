@@ -12,21 +12,40 @@ const DEMOS = [
 ];
 
 export default function Login() {
-  const { login } = useAuth();
+  const { login, verifyMfa } = useAuth();
   const navigate = useNavigate();
   const [email, setEmail] = useState('admin@isparena.com');
   const [password, setPassword] = useState('admin123');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [mfaToken, setMfaToken] = useState(null);
+  const [code, setCode] = useState('');
 
   const submit = async (e) => {
     e.preventDefault();
     setError(''); setLoading(true);
     try {
       const user = await login(email, password);
+      if (user?.mfaRequired) {
+        setMfaToken(user.mfaToken);
+        return;
+      }
       navigate(user.role === 'customer' ? '/portal' : '/');
     } catch (err) {
       setError(err.message || 'Login failed');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const submitCode = async (e) => {
+    e.preventDefault();
+    setError(''); setLoading(true);
+    try {
+      const user = await verifyMfa(mfaToken, code.trim());
+      navigate(user.role === 'customer' ? '/portal' : '/');
+    } catch (err) {
+      setError(err.message || 'Verification failed');
     } finally {
       setLoading(false);
     }
@@ -77,6 +96,28 @@ export default function Login() {
           <h2 className="text-2xl font-extrabold text-slate-900">Sign in to your account</h2>
           <p className="mt-1 text-sm text-slate-500">Use a demo account below or enter credentials.</p>
 
+          {mfaToken ? (
+            <form onSubmit={submitCode} className="mt-6 space-y-4">
+              <p className="rounded-lg bg-brand-50 px-3 py-2 text-sm text-brand-900 dark:bg-brand-900/30 dark:text-brand-100">
+                Two-factor authentication is enabled. Enter the current code from your authenticator app, or one unused backup code.
+              </p>
+              <div>
+                <label className="label" htmlFor="mfa-code">Authentication code</label>
+                <input
+                  id="mfa-code" className="input" inputMode="numeric" autoComplete="one-time-code"
+                  value={code} onChange={(e) => setCode(e.target.value)} autoFocus
+                  placeholder="123456 or ABCD-EFGH" required
+                />
+              </div>
+              {error && <p className="rounded-lg bg-rose-50 px-3 py-2 text-sm font-medium text-rose-700">{error}</p>}
+              <button disabled={loading || code.trim().length < 6} className="btn-primary w-full py-2.5">
+                {loading ? <><Loader2 size={16} className="animate-spin" /> Verifying…</> : <>Verify <ArrowRight size={16} /></>}
+              </button>
+              <button type="button" className="btn-ghost w-full" onClick={() => { setMfaToken(null); setCode(''); setError(''); }}>
+                Back to sign in
+              </button>
+            </form>
+          ) : (
           <form onSubmit={submit} className="mt-6 space-y-4">
             <div>
               <label className="label">Email address</label>
@@ -91,6 +132,7 @@ export default function Login() {
               {loading ? <><Loader2 size={16} className="animate-spin" /> Signing in…</> : <>Sign in <ArrowRight size={16} /></>}
             </button>
           </form>
+          )}
 
           <div className="mt-6">
             <p className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500">Quick demo login</p>

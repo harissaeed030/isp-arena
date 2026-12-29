@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ShieldCheck, Database, Download, RotateCcw, Trash2, KeyRound, Laptop } from 'lucide-react';
+import { ShieldCheck, Database, Download, RotateCcw, Trash2, KeyRound, Laptop, Smartphone } from 'lucide-react';
 import { api, fmtDateTime } from '../lib/api';
 import { Badge, Card, Field, Input, Modal, Spinner, StatCard, SectionTitle } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -19,6 +19,13 @@ export default function Security() {
   const [resetResult, setResetResult] = useState(null);
   const [pwModal, setPwModal] = useState(false);
   const [pw, setPw] = useState({ currentPassword: '', newPassword: '' });
+  const [mfaEnabled, setMfaEnabled] = useState(false);
+  const [mfaSetupData, setMfaSetupData] = useState(null);
+  const [mfaCode, setMfaCode] = useState('');
+  const [mfaBackupCodes, setMfaBackupCodes] = useState(null);
+  const [mfaDisable, setMfaDisable] = useState({ password: '', code: '' });
+  const [mfaErr, setMfaErr] = useState('');
+  const [mfaMsg, setMfaMsg] = useState('');
 
   const canManage = hasPerm(user, 'backups.manage');
   const canViewSecurity = hasPerm(user, 'security.view');
@@ -28,6 +35,7 @@ export default function Security() {
     api.get('/security/sessions').then(setSessions).catch(() => {});
     api.get('/backups').then(setBackups).catch(() => {});
     api.get('/backups/integrity').then(setIntegrity).catch(() => {});
+    api.get('/auth/me').then((r) => setMfaEnabled(Boolean(r.user?.mfaEnabled))).catch(() => {});
   };
   useEffect(() => { load(); }, []);
 
@@ -65,6 +73,29 @@ export default function Security() {
     catch (e) { setErr(e.message); }
   };
 
+  const startMfa = async () => {
+    setMfaErr(''); setMfaMsg('');
+    try { setMfaSetupData(await api.post('/auth/mfa/setup', {})); }
+    catch (e) { setMfaErr(e.message); }
+  };
+  const confirmMfa = async () => {
+    setMfaErr('');
+    try {
+      const r = await api.post('/auth/mfa/enable', { code: mfaCode.trim() });
+      setMfaBackupCodes(r.backupCodes);
+      setMfaSetupData(null); setMfaCode(''); setMfaEnabled(true);
+      setMfaMsg('Two-factor authentication enabled. Store the backup codes offline.');
+    } catch (e) { setMfaErr(e.message); }
+  };
+  const disableMfa = async () => {
+    setMfaErr(''); setMfaMsg('');
+    try {
+      await api.post('/auth/mfa/disable', mfaDisable);
+      setMfaEnabled(false); setMfaBackupCodes(null); setMfaDisable({ password: '', code: '' });
+      setMfaMsg('Two-factor authentication disabled.');
+    } catch (e) { setMfaErr(e.message); }
+  };
+
   if (!canViewSecurity) return <Card className="p-6 text-sm text-rose-700">You do not have permission to view security settings.</Card>;
   if (!status) return <Spinner />;
 
@@ -97,6 +128,47 @@ export default function Security() {
             <button className="btn-ghost btn-sm" onClick={() => setResetModal(true)}>Trigger reset email</button>
             <button className="btn-danger btn-sm" onClick={logoutAll}>Revoke all sessions</button>
           </div>
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2">
+            <Smartphone size={16} className="text-brand-600" />
+            <h3 className="font-bold">Two-factor authentication</h3>
+            <Badge tone={mfaEnabled ? 'green' : 'slate'}>{mfaEnabled ? 'enabled' : 'not enabled'}</Badge>
+          </div>
+          {mfaErr && <p className="mb-2 rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-700">{mfaErr}</p>}
+          {mfaMsg && <p className="mb-2 rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{mfaMsg}</p>}
+          {mfaBackupCodes && (
+            <div className="mb-3 rounded-lg bg-amber-50 p-3 text-xs text-amber-900">
+              <p className="font-semibold">Backup codes (shown once)</p>
+              <div className="mt-1 grid grid-cols-2 gap-1 font-mono">{mfaBackupCodes.map((c) => <span key={c}>{c}</span>)}</div>
+            </div>
+          )}
+          {!mfaEnabled && !mfaSetupData && (
+            <>
+              <p className="text-sm text-slate-500">Add a TOTP authenticator (Google Authenticator, 1Password, Aegis, …). Password alone will stop being enough to sign in.</p>
+              <button className="btn-primary btn-sm mt-3" onClick={startMfa}>Enable two-factor</button>
+            </>
+          )}
+          {!mfaEnabled && mfaSetupData && (
+            <div className="space-y-2 text-sm">
+              <p className="text-slate-500">Add this secret to your authenticator, then confirm with a current code.</p>
+              <p className="rounded-lg bg-slate-100 px-3 py-2 font-mono text-xs break-all dark:bg-slate-800">{mfaSetupData.secret}</p>
+              <p className="text-[11px] text-slate-400 break-all">{mfaSetupData.otpauthUrl}</p>
+              <div className="flex gap-2">
+                <input className="input" placeholder="123456" value={mfaCode} onChange={(e) => setMfaCode(e.target.value)} aria-label="Confirmation code" />
+                <button className="btn-primary btn-sm" onClick={confirmMfa} disabled={mfaCode.trim().length < 6}>Confirm</button>
+              </div>
+            </div>
+          )}
+          {mfaEnabled && (
+            <div className="space-y-2 text-sm">
+              <p className="text-slate-500">Disabling requires your password and a current code (or a backup code).</p>
+              <input className="input" type="password" placeholder="Account password" value={mfaDisable.password} onChange={(e) => setMfaDisable({ ...mfaDisable, password: e.target.value })} aria-label="Account password" />
+              <input className="input" placeholder="123456 or backup code" value={mfaDisable.code} onChange={(e) => setMfaDisable({ ...mfaDisable, code: e.target.value })} aria-label="Disable code" />
+              <button className="btn-danger btn-sm" onClick={disableMfa} disabled={!mfaDisable.password || mfaDisable.code.trim().length < 6}>Disable two-factor</button>
+            </div>
+          )}
         </Card>
 
         <Card className="p-5">
