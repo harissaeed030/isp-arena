@@ -49,6 +49,7 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Request/response schemas + SDKs | NOT IMPLEMENTED | The document currently describes paths, methods, tags, summaries and auth only; no body schemas, no generated clients |
 | MFA (TOTP) + backup codes | IMPLEMENTED | `/auth/mfa/setup|enable|verify|disable`; password alone yields no session; encrypted secrets, hashed single-use backup codes, challenge tokens bound to `tokenVersion`; Login + Security UI |
 | MFA enforcement policy | IMPLEMENTED | `GET/PUT /security/mfa-policy`; required roles are restricted to enrollment + read-only security views until enrolled, self-disable refused, `super_admin` break-glass, audited |
+| MFA lost-device recovery | IMPLEMENTED | `GET /security/users/mfa` inventory + admin `POST /security/users/:id/mfa-reset` (no self-reset; bumps `tokenVersion`, audited) and a Security UI recovery card |
 | Zero-trust / device trust | PARTIAL | MFA (optional and enforceable) plus session revocation exist; no device posture/attestation, per-device trust or conditional access |
 | SaaS entitlement metering | NOT IMPLEMENTED | No billing-of-tenants layer |
 

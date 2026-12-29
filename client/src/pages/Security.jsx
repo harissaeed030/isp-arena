@@ -27,6 +27,8 @@ export default function Security() {
   const [mfaErr, setMfaErr] = useState('');
   const [mfaMsg, setMfaMsg] = useState('');
   const [mfaPolicy, setMfaPolicy] = useState(null);
+  const [mfaUsers, setMfaUsers] = useState([]);
+  const [recoveryMsg, setRecoveryMsg] = useState('');
   const [policyRoles, setPolicyRoles] = useState([]);
   const [policyMsg, setPolicyMsg] = useState('');
 
@@ -42,6 +44,7 @@ export default function Security() {
     api.get('/security/mfa-policy')
       .then((p) => { setMfaPolicy(p); setPolicyRoles(p.requiredRoles || []); })
       .catch(() => setMfaPolicy(null));
+    api.get('/security/users/mfa').then((r) => setMfaUsers(r.users || [])).catch(() => setMfaUsers([]));
   };
   useEffect(() => { load(); }, []);
 
@@ -100,6 +103,16 @@ export default function Security() {
       setMfaEnabled(false); setMfaBackupCodes(null); setMfaDisable({ password: '', code: '' });
       setMfaMsg('Two-factor authentication disabled.');
     } catch (e) { setMfaErr(e.message); }
+  };
+
+  const resetMfa = async (staff) => {
+    setRecoveryMsg('');
+    if (!confirm(`Reset two-factor for ${staff.email}? Their sessions will be revoked and backup codes invalidated.`)) return;
+    try {
+      await api.post(`/security/users/${staff.id}/mfa-reset`, {});
+      setRecoveryMsg(`Two-factor reset for ${staff.email}. They must re-enroll.`);
+      load();
+    } catch (e) { setRecoveryMsg(e.message); }
   };
 
   const savePolicy = async () => {
@@ -218,6 +231,31 @@ export default function Security() {
               {canManage && <button className="btn-primary btn-sm mt-3" onClick={savePolicy}>Save policy</button>}
             </>
           )}
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2">
+            <KeyRound size={16} className="text-brand-600" />
+            <h3 className="font-bold">MFA recovery</h3>
+            <Badge tone="slate">{mfaUsers.filter((u) => u.mfaEnabled).length} enrolled</Badge>
+          </div>
+          <p className="text-sm text-slate-500">Lost device? Another administrator can reset the factor here. Sessions are revoked and backup codes invalidated; self-reset is refused.</p>
+          {recoveryMsg && <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{recoveryMsg}</p>}
+          <ul className="mt-3 divide-y divide-slate-100 text-sm dark:divide-slate-800">
+            {mfaUsers.filter((u) => u.mfaEnabled).length === 0 ? (
+              <li className="py-2 text-slate-500">No staff member has enrolled yet.</li>
+            ) : mfaUsers.filter((u) => u.mfaEnabled).map((staff) => (
+              <li key={staff.id} className="flex items-center justify-between gap-3 py-2">
+                <div>
+                  <p className="font-medium">{staff.name} <span className="text-xs text-slate-500">· {staff.role}</span></p>
+                  <p className="text-[11px] text-slate-500">{staff.email} · {staff.backupCodesRemaining} backup code(s)</p>
+                </div>
+                {canManage && staff.id !== user?.id && (
+                  <button className="btn-ghost btn-sm" onClick={() => resetMfa(staff)}>Reset</button>
+                )}
+              </li>
+            ))}
+          </ul>
         </Card>
 
         <Card className="p-5">

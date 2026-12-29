@@ -31,6 +31,10 @@ beforeEach(() => {
     if (p === '/backups/integrity') return Promise.resolve({ ok: true });
     if (p === '/auth/me') return Promise.resolve({ user: { mfaEnabled: false } });
     if (p === '/security/mfa-policy') return Promise.resolve({ requiredRoles: [], roles: ['admin', 'manager', 'support', 'technician', 'customer'], enforced: false, byRole: {}, usersRequiredWithoutMfa: [] });
+    if (p === '/security/users/mfa') return Promise.resolve({ total: 2, users: [
+      { id: 'usr_admin', name: 'Admin', email: 'admin@isparena.com', role: 'admin', mfaEnabled: true, backupCodesRemaining: 8 },
+      { id: 'usr_manager', name: 'Manager', email: 'manager@isparena.com', role: 'manager', mfaEnabled: true, backupCodesRemaining: 10 },
+    ] });
     return Promise.resolve({});
   });
   post.mockImplementation((p) => {
@@ -58,6 +62,16 @@ describe('Security page two-factor enrollment', () => {
     fireEvent.click(screen.getByRole('button', { name: /save policy/i }));
     expect(await screen.findByText(/MFA now required for: admin/)).toBeInTheDocument();
     expect(put).toHaveBeenCalledWith('/security/mfa-policy', { requiredRoles: ['admin'] });
+  });
+
+  it('lists enrolled staff and resets a colleague\'s factor', async () => {
+    window.confirm = () => true;
+    render(<MemoryRouter><Security /></MemoryRouter>);
+    expect(await screen.findByText('MFA recovery')).toBeInTheDocument();
+    expect(screen.getByText(/8 backup code/)).toBeInTheDocument();
+    fireEvent.click(screen.getAllByRole('button', { name: /^reset$/i })[0]);
+    expect(post).toHaveBeenCalledWith('/security/users/usr_manager/mfa-reset', {});
+    expect(await screen.findByText(/Two-factor reset for manager@isparena.com/)).toBeInTheDocument();
   });
 
   it('confirms with a code and shows backup codes once', async () => {

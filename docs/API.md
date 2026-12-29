@@ -182,6 +182,16 @@ views (`GET /security/status`, `/security/sessions`, `/security/mfa-policy`). Se
 refused with `403 MFA_REQUIRED_BY_POLICY` while the role is required, and `super_admin` is
 rejected by policy so the platform owner stays break-glass. Changes are audited.
 
+### Lost-device recovery
+
+`GET /security/users/mfa` (security viewers) lists enrolled users with `enrolledAt`, remaining
+backup-code count and whether the account is inside a required role — never secrets or hashes.
+`POST /security/users/:id/mfa-reset` lets **another** admin clear a lost device: it deletes the
+user's MFA secret and backup codes, bumps `tokenVersion` (all outstanding sessions and MFA
+challenges die), and writes an audit entry. Self-reset is refused with
+`403 MFA_SELF_RESET_FORBIDDEN` (use `/auth/mfa/disable`, which needs the password plus a code),
+unknown users are `404`, and accounts without MFA are `409 MFA_NOT_ENROLLED`.
+
 ## OpenAPI document
 
 `GET /api/openapi.json` (admin/manager) returns an OpenAPI 3.1 document **generated from the
