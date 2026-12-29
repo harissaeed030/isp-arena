@@ -325,6 +325,7 @@ function buildSeed() {
     ai: { enabled: true, killSwitch: false, maxRunsPerDay: 200, requireApprovalForActions: true, requireDualControl: true, proposalTtlDays: 7 },
     events: { enabled: true, retentionDays: 30, maxRows: 5000 },
     workflows: { enabled: true, maxRulesPerTenant: 20, maxProposalsPerRun: 10 },
+    security: { requireMfaForRoles: [] },
     integrations: {
       mikrotik: { host: null, port: 8728, user: null, pass: null, useTLS: false },
       radius: { enabled: false, dbHost: null, dbPort: 3306, dbName: 'radius', dbUser: null, dbPass: null },
@@ -356,7 +357,7 @@ function buildSeed() {
   return {
     tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets,
     nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog,
-    suspensionLog: [], reminders: [], passwordResets: [], sessions: [], schemaVersion: 8,
+    suspensionLog: [], reminders: [], passwordResets: [], sessions: [], schemaVersion: 9,
     olts: [], onus: [], attendance: [], leaves: [], aiRuns: [], aiProposals: [], workflows: [], events: [], workflowRules: [], workflowRuns: [],
   };
 }

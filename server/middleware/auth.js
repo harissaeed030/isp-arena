@@ -176,6 +176,23 @@ function authRequired(req, res, next) {
     if ((user.tokenVersion || 0) !== (payload.tv || 0)) {
       return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     }
+    // Policy gate: when an admin requires MFA for this role, an unenrolled user may
+    // still sign in but can only reach the enrollment surface until they enroll.
+    const requiredRoles = db.settings?.security?.requireMfaForRoles;
+    if (Array.isArray(requiredRoles) && requiredRoles.includes(user.role) && !user.mfa?.enabled) {
+      // Enrollment plus read-only security visibility; writes stay blocked so an
+      // unenrolled account cannot change policy to escape the requirement.
+      const allowed = ['/auth/me', '/auth/mfa/setup', '/auth/mfa/enable', '/auth/logout', '/auth/csrf'];
+      const readOnlySecurity = ['/security/status', '/security/sessions', '/security/mfa-policy'];
+      const permitted = allowed.includes(req.path)
+        || (req.method === 'GET' && readOnlySecurity.includes(req.path));
+      if (!permitted) {
+        return res.status(403).json({
+          error: 'Two-factor authentication is required for your role. Enroll to continue.',
+          code: 'MFA_ENROLLMENT_REQUIRED',
+        });
+      }
+    }
     const permissions = permissionsFor(user);
     req.user = {
       id: user.id,
@@ -187,6 +204,9 @@ function authRequired(req, res, next) {
       branchId: user.branchId || null,
       permissions,
       permissionsResolved: permissions,
+      mfaEnabled: Boolean(user.mfa?.enabled),
+      mfaRequiredByPolicy: Array.isArray(db.settings?.security?.requireMfaForRoles)
+        && db.settings.security.requireMfaForRoles.includes(user.role),
     };
     next();
   } catch (err) {

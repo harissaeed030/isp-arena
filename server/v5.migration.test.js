@@ -27,6 +27,8 @@ delete legacy.workflows;
 delete legacy.events;
 delete legacy.settings.ai;
 delete legacy.settings.events;
+delete legacy.settings.workflows;
+delete legacy.settings.security;
 legacy.schemaVersion = 4;
 fs.mkdirSync(tmpDir, { recursive: true });
 fs.writeFileSync(DB_FILE, JSON.stringify(legacy, null, 2), { mode: 0o600 });
@@ -65,7 +67,7 @@ const call = (method, url, body) => fetch(`${base}/api${url}`, {
 
 test('the upgrade backfills V5 state without touching business data', () => {
   const db = readDB();
-  assert.equal(db.schemaVersion, 8);
+  assert.equal(db.schemaVersion, 9);
   assert.deepEqual(db.aiRuns, []);
   assert.deepEqual(db.aiProposals, []);
   assert.deepEqual(db.events, []);
@@ -73,6 +75,7 @@ test('the upgrade backfills V5 state without touching business data', () => {
   assert.deepEqual(db.workflowRules, []);
   assert.deepEqual(db.workflowRuns, []);
   assert.deepEqual(db.settings.workflows, { enabled: true, maxRulesPerTenant: 20, maxProposalsPerRun: 10 });
+  assert.deepEqual(db.settings.security, { requireMfaForRoles: [] });
   assert.equal(db.customers.length, before.customers);
   assert.equal(db.customers[0].name, before.customerName);
   assert.equal(db.invoices.length, before.invoices);

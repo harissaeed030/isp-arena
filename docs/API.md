@@ -168,9 +168,19 @@ never yields a session.
 | Exchange | `POST /auth/mfa/verify` | `{ mfaToken, code }`; TOTP or backup code; issues the normal session. Challenge is `HS256`, 5 min, `scope: "mfa"`, bound to `tokenVersion` |
 | Disable | `POST /auth/mfa/disable` | Requires password + TOTP/backup code |
 
-`GET /auth/me` exposes `mfaEnabled` and `mfaBackupCodesRemaining`; secrets and hashes are never
-returned. Backup codes are stored as SHA-256 hashes and consumed on use. MFA state lives on the
+`GET /auth/me` exposes `mfaEnabled`, `mfaRequiredByPolicy` and `mfaBackupCodesRemaining`; secrets
+and hashes are never returned. Backup codes are stored as SHA-256 hashes and consumed on use. MFA state lives on the
 user record; no schema bump was required. Login/verify attempts are rate-limited per IP.
+
+### Enforcing MFA for roles
+
+`GET /security/mfa-policy` (security viewers) and `PUT /security/mfa-policy` (admin) manage
+`settings.security.requireMfaForRoles`. An unenrolled user in a required role can still sign in
+but receives `403 MFA_ENROLLMENT_REQUIRED` everywhere except enrollment (`/auth/me`,
+`/auth/mfa/setup`, `/auth/mfa/enable`, `/auth/logout`, `/auth/csrf`) and read-only security
+views (`GET /security/status`, `/security/sessions`, `/security/mfa-policy`). Self-disable is
+refused with `403 MFA_REQUIRED_BY_POLICY` while the role is required, and `super_admin` is
+rejected by policy so the platform owner stays break-glass. Changes are audited.
 
 ## OpenAPI document
 

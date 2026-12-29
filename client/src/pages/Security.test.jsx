@@ -5,8 +5,9 @@ import { MemoryRouter } from 'react-router-dom';
 
 const get = vi.fn();
 const post = vi.fn();
+const put = vi.fn();
 vi.mock('../lib/api', () => ({
-  api: { get: (...a) => get(...a), post: (...a) => post(...a), del: vi.fn() },
+  api: { get: (...a) => get(...a), post: (...a) => post(...a), put: (...a) => put(...a), del: vi.fn() },
   fmtDateTime: (d) => `DT ${d}`,
 }));
 vi.mock('../context/AuthContext', () => ({
@@ -21,13 +22,15 @@ const STATUS = {
 };
 
 beforeEach(() => {
-  get.mockReset(); post.mockReset();
+  get.mockReset(); post.mockReset(); put.mockReset();
+  put.mockResolvedValue({ requiredRoles: ['admin'], roles: ['admin'], enforced: true, byRole: {}, usersRequiredWithoutMfa: [] });
   get.mockImplementation((p) => {
     if (p === '/security/status') return Promise.resolve(STATUS);
     if (p === '/security/sessions') return Promise.resolve([]);
     if (p === '/backups') return Promise.resolve([]);
     if (p === '/backups/integrity') return Promise.resolve({ ok: true });
     if (p === '/auth/me') return Promise.resolve({ user: { mfaEnabled: false } });
+    if (p === '/security/mfa-policy') return Promise.resolve({ requiredRoles: [], roles: ['admin', 'manager', 'support', 'technician', 'customer'], enforced: false, byRole: {}, usersRequiredWithoutMfa: [] });
     return Promise.resolve({});
   });
   post.mockImplementation((p) => {
@@ -45,6 +48,16 @@ describe('Security page two-factor enrollment', () => {
     fireEvent.click(screen.getByRole('button', { name: /enable two-factor/i }));
     expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument();
     expect(post).toHaveBeenCalledWith('/auth/mfa/setup', {});
+  });
+
+  it('lets an admin enforce MFA for a role', async () => {
+    render(<MemoryRouter><Security /></MemoryRouter>);
+    expect(await screen.findByText('MFA enforcement')).toBeInTheDocument();
+    expect(screen.getByText('optional')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('checkbox', { name: 'admin' }));
+    fireEvent.click(screen.getByRole('button', { name: /save policy/i }));
+    expect(await screen.findByText(/MFA now required for: admin/)).toBeInTheDocument();
+    expect(put).toHaveBeenCalledWith('/security/mfa-policy', { requiredRoles: ['admin'] });
   });
 
   it('confirms with a code and shows backup codes once', async () => {
