@@ -5,7 +5,8 @@
 const express = require('express');
 const router = express.Router();
 const { readDB, updateDB, uid } = require('./db');
-const { authRequired, requirePermission, requireRole } = require('./middleware/auth');
+const { authRequired, requirePermission, requireRole, requireStepUp, sessionPolicy } = require('./middleware/auth');
+const sessions = require('./services/sessions');
 const { scopeFor, isSuperAdmin } = require('./tenancy');
 const sqlite = require('./db/sqlite');
 const backup = require('./backup');
@@ -97,7 +98,7 @@ router.put('/tenants/:id', ...need('tenants.manage'), (req, res) => {
   res.json(updated);
 });
 
-router.delete('/tenants/:id', ...need('tenants.manage'), (req, res) => {
+router.delete('/tenants/:id', ...need('tenants.manage'), requireStepUp('tenant_delete'), (req, res) => {
   const result = updateDB((db) => {
     if (req.params.id === 'tnt_default') return { error: 'The default tenant cannot be deleted.' };
     const hasData = db.customers.some((c) => c.tenantId === req.params.id) || db.users.some((u) => u.tenantId === req.params.id && u.role !== 'super_admin');
@@ -465,7 +466,7 @@ router.post('/backups/:id/verify', ...need('backups.view'), (req, res) => {
   catch (err) { res.status(400).json({ error: err.message }); }
 });
 
-router.post('/backups/:id/restore', ...need('backups.manage'), (req, res) => {
+router.post('/backups/:id/restore', ...need('backups.manage'), requireStepUp('backup_restore'), (req, res) => {
   if (!['super_admin', 'admin'].includes(req.user.role)) return res.status(403).json({ error: 'Only super admins or admins can restore backups.' });
   try { res.json(backup.restoreBackup({ id: req.params.id }, { restoredBy: req.user.email })); }
   catch (err) { res.status(400).json({ error: err.message }); }
@@ -522,7 +523,7 @@ router.get('/security/users/mfa', ...need('security.view'), (req, res) => {
 
 // Lost-device recovery. Deliberately not self-service: an account with a lost second
 // factor must be reset by a *different* admin, which keeps the requirement meaningful.
-router.post('/security/users/:id/mfa-reset', authRequired, requireRole('admin'), (req, res) => {
+router.post('/security/users/:id/mfa-reset', authRequired, requireRole('admin'), requireStepUp('mfa_reset'), (req, res) => {
   const dbBefore = readDB();
   const target = (dbBefore.users || []).find((u) => u.id === req.params.id);
   if (!target) return res.status(404).json({ error: 'User not found.' });
@@ -601,12 +602,68 @@ router.get('/security/status', ...need('security.view'), (req, res) => {
   });
 });
 
+// ================= session registry (zero-trust: real rows, not a JSON echo) ===
 router.get('/security/sessions', ...need('security.view'), (req, res) => {
   const db = readDB();
-  res.json((db.sessions || []).slice(-100).reverse().map((s) => ({
-    ...s,
-    user: db.users.find((u) => u.id === s.userId)?.name || s.userId,
-  })));
+  const policy = sessionPolicy(db);
+  const idleMs = policy.idleTimeoutMinutes * 60_000;
+  const isSuperAdmin = req.user.role === 'super_admin';
+  const rows = sessions.listSessions({ userId: isSuperAdmin ? null : req.user.id, limit: 200 });
+  const now = Date.now();
+  // Shape stays an array (existing clients), now backed by real rows.
+  res.json(rows.map((row) => {
+    const view = sessions.publicSession(row);
+    const lastSeen = Date.parse(view.lastSeenAt);
+    return {
+      ...view,
+      // snake_case aliases kept for existing clients.
+      created_at: view.createdAt, last_seen_at: view.lastSeenAt, revoked_at: view.revokedAt, user_agent: view.userAgent,
+      user: db.users.find((u) => u.id === row.user_id)?.name || row.user_id,
+      current: Boolean(req.jti && row.id === req.jti),
+      active: !row.revoked_at && !(idleMs > 0 && Number.isFinite(lastSeen) && now - lastSeen > idleMs),
+      policyIdleTimeoutMinutes: policy.idleTimeoutMinutes,
+    };
+  }));
+});
+
+router.delete('/security/sessions/:id', ...need('security.manage'), (req, res) => {
+  const row = sessions.getSession(String(req.params.id));
+  if (!row) return res.status(404).json({ error: 'Session not found.' });
+  if (req.user.role !== 'super_admin' && row.user_id !== req.user.id && req.user.role !== 'admin') {
+    return res.status(403).json({ error: 'You can only revoke your own sessions.' });
+  }
+  const revoked = sessions.revokeSession(row.id);
+  if (!revoked) return res.status(409).json({ error: 'Session was already revoked.' });
+  res.json({ ok: true, id: row.id, revokedAt: new Date().toISOString(), self: row.id === req.jti });
+});
+
+router.get('/security/session-policy', ...need('security.view'), (req, res) => {
+  const db = readDB();
+  res.json({ ...sessionPolicy(db), sqliteAvailable: sessions.available(),
+    note: 'Idle timeout is enforced per request against the session row; step-up applies to MFA accounts (or everyone when forced).' });
+});
+
+router.put('/security/session-policy', ...need('security.manage'), (req, res) => {
+  const b = req.body || {};
+  const patch = {};
+  if (b.idleTimeoutMinutes !== undefined) {
+    const n = Number(b.idleTimeoutMinutes);
+    if (!Number.isInteger(n) || n < 5 || n > 43_200) return res.status(400).json({ error: 'idleTimeoutMinutes must be an integer between 5 and 43200.' });
+    patch.idleTimeoutMinutes = n;
+  }
+  if (b.maxSessionsPerUser !== undefined) {
+    const n = Number(b.maxSessionsPerUser);
+    if (!Number.isInteger(n) || n < 0 || n > 100) return res.status(400).json({ error: 'maxSessionsPerUser must be an integer between 0 and 100 (0 = unlimited).' });
+    patch.maxSessionsPerUser = n;
+  }
+  if (b.stepUpForRiskyOps !== undefined) patch.stepUpForRiskyOps = b.stepUpForRiskyOps === true;
+  if (!Object.keys(patch).length) return res.status(400).json({ error: 'No supported fields supplied.' });
+  const saved = updateDB((db) => {
+    db.settings = db.settings || {};
+    db.settings.security = { ...(db.settings.security || {}), ...patch };
+    return sessionPolicy(db);
+  });
+  res.json({ ...saved, note: 'Applied to the next request; existing sessions are not extended by a change.' });
 });
 
 // ================= SMTP (real send) =================

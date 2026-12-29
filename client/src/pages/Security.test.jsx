@@ -6,8 +6,9 @@ import { MemoryRouter } from 'react-router-dom';
 const get = vi.fn();
 const post = vi.fn();
 const put = vi.fn();
+const del = vi.fn();
 vi.mock('../lib/api', () => ({
-  api: { get: (...a) => get(...a), post: (...a) => post(...a), put: (...a) => put(...a), del: vi.fn() },
+  api: { get: (...a) => get(...a), post: (...a) => post(...a), put: (...a) => put(...a), del: (...a) => del(...a) },
   fmtDateTime: (d) => `DT ${d}`,
 }));
 vi.mock('../context/AuthContext', () => ({
@@ -22,11 +23,15 @@ const STATUS = {
 };
 
 beforeEach(() => {
-  get.mockReset(); post.mockReset(); put.mockReset();
+  get.mockReset(); post.mockReset(); put.mockReset(); del.mockReset();
+  del.mockResolvedValue({ ok: true });
   put.mockResolvedValue({ requiredRoles: ['admin'], roles: ['admin'], enforced: true, byRole: {}, usersRequiredWithoutMfa: [] });
   get.mockImplementation((p) => {
     if (p === '/security/status') return Promise.resolve(STATUS);
-    if (p === '/security/sessions') return Promise.resolve([]);
+    if (p === '/security/sessions') return Promise.resolve([
+      { id: 'sess_current', user: 'Admin', device: 'Chrome on Linux', ip: '10.0.0.5', created_at: '2026-12-29T08:00:00.000Z', last_seen_at: '2026-12-29T09:00:00.000Z', current: true, active: true },
+      { id: 'sess_other', user: 'Admin', device: 'Firefox on macOS', ip: '10.0.0.9', created_at: '2026-12-28T08:00:00.000Z', last_seen_at: '2026-12-28T09:00:00.000Z', current: false, active: true },
+    ]);
     if (p === '/backups') return Promise.resolve([]);
     if (p === '/backups/integrity') return Promise.resolve({ ok: true });
     if (p === '/auth/me') return Promise.resolve({ user: { mfaEnabled: false } });
@@ -72,6 +77,20 @@ describe('Security page two-factor enrollment', () => {
     fireEvent.click(screen.getAllByRole('button', { name: /^reset$/i })[0]);
     expect(post).toHaveBeenCalledWith('/security/users/usr_manager/mfa-reset', {});
     expect(await screen.findByText(/Two-factor reset for manager@isparena.com/)).toBeInTheDocument();
+  });
+
+  it('lists real sessions with device info and revokes another device', async () => {
+    render(<MemoryRouter><Security /></MemoryRouter>);
+    expect(await screen.findByText('Chrome on Linux')).toBeInTheDocument();
+    expect(screen.getByText('this device')).toBeInTheDocument();
+    expect(screen.getByText('Firefox on macOS')).toBeInTheDocument();
+
+    // Only the non-current session gets a sign-out control.
+    const buttons = screen.getAllByRole('button', { name: /sign out/i });
+    expect(buttons).toHaveLength(1);
+    fireEvent.click(buttons[0]);
+    expect(del).toHaveBeenCalledWith('/security/sessions/sess_other');
+    expect(await screen.findByText('Session revoked.')).toBeInTheDocument();
   });
 
   it('confirms with a code and shows backup codes once', async () => {

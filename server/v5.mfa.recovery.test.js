@@ -73,9 +73,24 @@ test('an enrolled admin cannot reset their own factor', async () => {
   await call('POST', '/auth/mfa/enable', 'admin', { code: mfa.totp(setup.secret) });
   assert.equal(user('admin@isparena.com').mfa.enabled, true);
 
+  // Destructive operations on an MFA account need a fresh re-authentication first...
+  const stepUp = await fetch(`${base}/api/auth/step-up`, {
+    method: 'POST', headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'admin123', code: mfa.totp(setup.secret) }),
+  });
+  assert.equal(stepUp.status, 200, 'step-up succeeds for the enrolled admin');
+  const { stepUpToken } = await stepUp.json();
+
+  const selfBlocked = await fetch(`${base}/api/security/users/usr_admin/mfa-reset`, {
+    method: 'POST', headers: { Authorization: `Bearer ${tokens.admin}`, 'Content-Type': 'application/json', 'X-Step-Up-Token': stepUpToken }, body: '{}',
+  });
+  assert.equal(selfBlocked.status, 403);
+  assert.equal((await selfBlocked.json()).code, 'MFA_SELF_RESET_FORBIDDEN', 'self-reset is still refused even after step-up');
+
+  // ...and without it the request is refused before the handler runs at all.
   const self = await call('POST', '/security/users/usr_admin/mfa-reset', 'admin', {});
   assert.equal(self.status, 403);
-  assert.equal((await self.json()).code, 'MFA_SELF_RESET_FORBIDDEN');
+  assert.equal((await self.json()).code, 'STEP_UP_REQUIRED');
   assert.equal(user('admin@isparena.com').mfa.enabled, true, 'still enrolled');
 });
 

@@ -66,6 +66,15 @@ export default function Security() {
     if (!confirm(`Delete backup ${b.id}?`)) return;
     try { await api.del(`/backups/${b.id}`); load(); } catch (e) { setErr(e.message); }
   };
+  const revokeSession = async (sessionId) => {
+    if (!confirm('Sign this device out? Its next request will be rejected.')) return;
+    try {
+      await api.del(`/security/sessions/${sessionId}`);
+      setMsg('Session revoked.');
+      load();
+    } catch (e) { setErr(e.message); }
+  };
+
   const logoutAll = async () => {
     await api.post('/auth/logout-all', {});
     localStorage.removeItem('isp_arena_token');
@@ -148,7 +157,7 @@ export default function Security() {
             <li className="flex justify-between"><span className="text-slate-500">Login rate limit</span><span className="font-semibold">{status.loginRateLimit}</span></li>
             <li className="flex justify-between"><span className="text-slate-500">API rate limit</span><span className="font-semibold">{status.apiRateLimit}</span></li>
             <li className="flex justify-between"><span className="text-slate-500">Password hashing</span><span className="font-semibold">bcrypt (10 rounds)</span></li>
-            <li className="flex justify-between"><span className="text-slate-500">Session revocation</span><span className="font-semibold">token versioning</span></li>
+            <li className="flex justify-between"><span className="text-slate-500">Session revocation</span><span className="font-semibold">per-session + token versioning</span></li>
             <li className="flex justify-between"><span className="text-slate-500">Tenant isolation</span><span className="font-semibold text-emerald-600">enforced</span></li>
           </ul>
           <div className="mt-3 flex flex-wrap gap-2">
@@ -262,16 +271,26 @@ export default function Security() {
           <div className="mb-3 flex items-center gap-2"><Laptop size={16} className="text-brand-600" /><h3 className="font-bold">Recent sessions</h3></div>
           <div className="max-h-56 overflow-y-auto">
             <table className="w-full">
-              <thead className="bg-slate-50"><tr><th className="th">User</th><th className="th">IP</th><th className="th">Started</th></tr></thead>
+              <thead className="bg-slate-50"><tr><th className="th">User</th><th className="th">Device</th><th className="th">IP</th><th className="th">Last seen</th><th className="th" /></tr></thead>
               <tbody>
                 {sessions.slice(0, 20).map((s) => (
                   <tr key={s.id} className="row">
-                    <td className="td text-sm">{s.user}</td>
+                    <td className="td text-sm">
+                      {s.user}
+                      {s.current ? <Badge tone="green">this device</Badge> : null}
+                      {s.revoked_at ? <Badge tone="slate">revoked</Badge> : null}
+                    </td>
+                    <td className="td text-xs text-slate-500">{s.device || 'unknown'}</td>
                     <td className="td font-mono text-xs">{s.ip}</td>
-                    <td className="td text-xs text-slate-500">{fmtDateTime(s.created_at)}</td>
+                    <td className="td text-xs text-slate-500">{fmtDateTime(s.last_seen_at || s.created_at)}</td>
+                    <td className="td text-right">
+                      {canManage && !s.revoked_at && !s.current ? (
+                        <button className="btn-ghost btn-sm" onClick={() => revokeSession(s.id)}>Sign out</button>
+                      ) : null}
+                    </td>
                   </tr>
                 ))}
-                {sessions.length === 0 && <tr><td className="td text-center text-sm text-slate-500" colSpan={3}>No sessions recorded yet.</td></tr>}
+                {sessions.length === 0 && <tr><td className="td text-center text-sm text-slate-500" colSpan={5}>No sessions recorded yet.</td></tr>}
               </tbody>
             </table>
           </div>

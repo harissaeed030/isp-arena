@@ -3,9 +3,10 @@ const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
 const jwt = require('jsonwebtoken');
 const {
-  signToken, authRequired, requireRole, setSessionCookies, clearSessionCookies,
-  CSRF_COOKIE, CSRF_HEADER, JWT_SECRET,
+  signToken, authRequired, requireRole, requireStepUp, signStepUp, setSessionCookies, clearSessionCookies,
+  sessionPolicy, CSRF_COOKIE, CSRF_HEADER, JWT_SECRET,
 } = require('./middleware/auth');
+const sessions = require('./services/sessions');
 const mfa = require('./mfa');
 const { encryptSecret, decryptSecret } = require('./services/secrets');
 const {
@@ -101,11 +102,17 @@ const passwordLimiter = rateLimit({
 });
 
 function issueSession(req, res, user, extra = {}) {
-  const token = signToken(user);
-  try {
-    require('./db/sqlite').getDB().prepare('INSERT INTO sessions (id, user_id, tenant_id, token_version, ip, user_agent, created_at) VALUES (?,?,?,?,?,?,?)')
-      .run(`ses_${Date.now().toString(36)}`, user.id, user.tenantId || null, user.tokenVersion || 0, req.ip, String(req.headers['user-agent'] || '').slice(0, 200), new Date().toISOString());
-  } catch { /* SQLite optional */ }
+  // The JWT id doubles as the session row id, so a token can be revoked
+  // individually and idle-timed out without bumping every session.
+  const jti = crypto.randomBytes(12).toString('hex');
+  const token = signToken(user, { jti });
+  sessions.recordSession({
+    id: jti, userId: user.id, tenantId: user.tenantId || null, tokenVersion: user.tokenVersion || 0,
+    ip: req.ip, userAgent: req.headers['user-agent'] || '',
+  });
+  const policy = sessionPolicy(readDB());
+  const superseded = sessions.enforceMaxPerUser(user.id, policy.maxSessionsPerUser, policy.idleTimeoutMinutes * 60_000);
+  if (superseded.length) res.locals.auditDetail = `${superseded.length} older session(s) signed out by the per-user session cap`;
   // HttpOnly session cookie + CSRF token (the bearer token stays for API clients
   // and is no longer persisted by the SPA).
   setSessionCookies(res, token);
@@ -277,6 +284,8 @@ router.get('/auth/me', authRequired, (req, res) => {
       mfaRequiredByPolicy: Array.isArray(db.settings?.security?.requireMfaForRoles)
         && db.settings.security.requireMfaForRoles.includes(user.role),
       mfaBackupCodesRemaining: user.mfa?.enabled ? (user.mfa.backupCodeHashes || []).length : 0,
+      stepUpRequiredForRiskyOps: Boolean(user.mfa?.enabled) || sessionPolicy(db).stepUpForRiskyOps,
+      sessionId: req.jti || null,
       tenant: (db.tenants || []).find((t) => t.id === user.tenantId) || null,
       branch: (db.branches || []).find((b) => b.id === user.branchId) || null,
     },
@@ -310,12 +319,66 @@ router.get('/auth/csrf', authRequired, (req, res) => {
   res.json({ csrfToken: token, header: CSRF_HEADER });
 });
 
+// Fresh re-authentication for destructive operations. Password is always required;
+// an MFA-enrolled account must also present a TOTP or a backup code.
+// Separate bucket: a wrong password here must not lock the account out of login.
+const stepUpLimiter = rateLimit({
+  windowMs: 10 * 60_000,
+  max: 20,
+  keyFn: (req) => `stepup:${req.user?.id || req.ip}`,
+  message: 'Too many re-authentication attempts. Please wait a few minutes.',
+});
+
+router.post('/auth/step-up', authRequired, stepUpLimiter, (req, res) => {
+  const db = readDB();
+  const user = db.users.find((u) => u.id === req.user.id);
+  if (!user) return res.status(401).json({ error: 'User not found.' });
+  const password = String(req.body?.password || '');
+  if (!password) return res.status(400).json({ error: 'password is required.', code: 'PASSWORD_REQUIRED' });
+  if (!bcrypt.compareSync(password, user.password)) {
+    res.locals.auditDetail = 'Step-up refused: wrong password';
+    return res.status(401).json({ error: 'Password is incorrect.', code: 'INVALID_PASSWORD' });
+  }
+  if (user.mfa?.enabled) {
+    const candidate = String(req.body?.code || '').trim();
+    if (!candidate) return res.status(400).json({ error: 'An authenticator or backup code is required.', code: 'MFA_CODE_REQUIRED' });
+    let ok = false;
+    try {
+      const secret = decryptSecret(user.mfa.secretEnc);
+      ok = mfa.verifyTotp(secret, candidate);
+    } catch { ok = false; }
+    if (!ok) {
+      const hash = mfa.hashBackupCode(candidate);
+      if ((user.mfa.backupCodeHashes || []).includes(hash)) {
+        ok = updateDB((d) => {
+          const u = d.users.find((x) => x.id === user.id);
+          const before = (u.mfa?.backupCodeHashes || []).length;
+          u.mfa.backupCodeHashes = (u.mfa?.backupCodeHashes || []).filter((h) => h !== hash);
+          u.mfa.lastUsedAt = new Date().toISOString();
+          return before !== u.mfa.backupCodeHashes.length;
+        });
+      }
+    }
+    if (!ok) {
+      res.locals.auditDetail = 'Step-up refused: invalid second factor';
+      return res.status(401).json({ error: 'That code is not valid.', code: 'INVALID_CODE' });
+    }
+  }
+  const issued = signStepUp(user, { jti: req.jti || null, purpose: 'risky' });
+  res.json({
+    stepUpToken: issued.token, expiresAt: issued.expiresAt, purpose: 'risky',
+    header: 'X-Step-Up-Token',
+    note: 'Valid for 5 minutes and bound to this session; destructive operations accept it once per call.',
+  });
+});
+
 router.post('/auth/logout-all', authRequired, (req, res) => {
+  const revokedRows = sessions.revokeAllForUser(req.user.id);
   updateDB((db) => {
     const u = db.users.find((x) => x.id === req.user.id);
     if (u) u.tokenVersion = (u.tokenVersion || 0) + 1;
   });
-  res.json({ ok: true, message: 'All sessions revoked. Please sign in again.' });
+  res.json({ ok: true, message: 'All sessions revoked. Please sign in again.', sessionsRevoked: revokedRows });
 });
 
 // ---------- password reset ----------
@@ -1171,7 +1234,7 @@ router.post('/users', authRequired, requireRole('admin'), (req, res) => {
 const USER_EDITABLE = ['name', 'email', 'avatar', 'active', 'branchId', 'permissions', 'deniedPermissions', 'customerId', 'notes'];
 const USER_ADMIN_ONLY = ['role', 'tenantId'];
 
-router.put('/users/:id', authRequired, requireRole('admin'), (req, res) => {
+router.put('/users/:id', authRequired, requireRole('admin'), requireStepUp('staff_privilege'), (req, res) => {
   const before = readDB();
   const target = before.users.find((x) => x.id === req.params.id);
   if (!target) return res.status(404).json({ error: 'User not found.' });
