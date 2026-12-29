@@ -9,6 +9,7 @@ vi.mock('../lib/api', () => ({
   api: { get: (...a) => get(...a), post: (...a) => post(...a) },
   money: (n) => `Rs ${n}`,
   num: (n) => String(n),
+  fmtDateTime: (d) => `DT ${d}`,
 }));
 
 const authState = vi.hoisted(() => ({ role: 'admin' }));
@@ -42,7 +43,15 @@ const QUEUE = {
 beforeEach(() => {
   get.mockReset(); post.mockReset();
   authState.role = 'admin';
-  get.mockImplementation((p) => Promise.resolve(p.startsWith('/ai/proposals') ? QUEUE : PAYLOAD));
+  get.mockImplementation((p) => {
+    if (p.startsWith('/ai/proposals')) return Promise.resolve(QUEUE);
+    if (p.startsWith('/events')) {
+      return Promise.resolve({ total: 1, counts: { api: 1 }, retention: { enabled: true, retentionDays: 30, maxRows: 5000 }, events: [
+        { id: 'evt_1', at: '2026-12-28T10:00:00.000Z', type: 'api.write', action: 'Created customer', method: 'POST', path: '/customers', actorName: 'System Administrator' },
+      ] });
+    }
+    return Promise.resolve(PAYLOAD);
+  });
   post.mockImplementation((p) => {
     if (p.startsWith('/ai/proposals/')) return Promise.resolve({ executed: true, proposal: { ...QUEUE.proposals[0], status: 'executed' } });
     return Promise.resolve({ answer: 'Billed 100000, collected 80000.', readOnly: true, topic: 'revenue', disclaimer: 'read-only' });
@@ -77,6 +86,12 @@ describe('AI Insights page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^approve$/i }));
     await waitFor(() => expect(post).toHaveBeenCalledWith('/ai/proposals/aip_1/approve', {}));
     expect(await screen.findByText(/approved and executed/i)).toBeInTheDocument();
+  });
+
+  it('shows the append-only platform activity log', async () => {
+    render(<MemoryRouter><Insights /></MemoryRouter>);
+    expect(await screen.findByText('Created customer')).toBeInTheDocument();
+    expect(screen.getByText(/System Administrator · POST \/customers/)).toBeInTheDocument();
   });
 
   it('does not offer approval controls to managers', async () => {

@@ -103,7 +103,7 @@ function inScope(record, scope) {
 }
 
 /** Idempotent migration of the JSON store for tenancy + sessions. */
-const SCHEMA_VERSION = 6;
+const SCHEMA_VERSION = 7;
 
 function migrateJSON(db) {
   let changed = false;
