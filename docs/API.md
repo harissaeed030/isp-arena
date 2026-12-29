@@ -37,7 +37,7 @@ PPPoE secrets are encrypted (AES-256-GCM) and never returned; KYC numbers are ma
 | AI runs | `POST /ai/agents/:id/run`, `GET /ai/runs` | Allowlisted read-only tools only; raw prompt never stored (SHA-256 hash + length) |
 | AI governance | `POST /ai/kill-switch` | Admin (super admin / tenant admin); per-tenant daily budget and kill switch |
 | AI approvals | `GET /ai/proposals?status=`, `POST /ai/proposals/:id/approve`, `POST /ai/proposals/:id/reject` | Admin-only decisions; dual control; 7-day TTL; only `open_review_ticket` is executable |
-| Digital twin | `GET /twin/state`, `POST /twin/simulate` | Graph built from OLT/ONU/customer rows plus configured nodes; simulations are read-only |
+| Digital twin | `GET /twin/state`, `POST /twin/simulate`, `POST /twin/recovery/estimate` | Graph built from OLT/ONU/customer rows plus configured nodes; simulations and recovery estimates are read-only and never execute network commands |
 | Workflow rules | `GET/POST /workflows/rules`, `PUT/DELETE /workflows/rules/:id`, `POST /workflows/run`, `GET /workflows/runs` | Rules only create approval-gated proposals (`source: workflow`); no execution. Admin writes, admin+manager reads. `dryRun: true` reports matches without creating anything |
 | Workflow scheduler | `GET/PUT /workflows/scheduler`, `POST /workflows/scheduler/tick` | Background loop over the same rules engine: cross-process lease, exponential backoff with jitter, dead-letter after `maxAttempts`, durable `trigger: scheduler` run rows. Admin config/tick, admin+manager health. Tick is proposal-only |
 | Events | `GET /events?type=&since=&limit=` | Append-only log of successful writes; tenant-scoped; bounded by `settings.events` (`retentionDays` 30, `maxRows` 5000, min 50); no mutation routes |
@@ -232,6 +232,44 @@ user's MFA secret and backup codes, bumps `tokenVersion` (all outstanding sessio
 challenges die), and writes an audit entry. Self-reset is refused with
 `403 MFA_SELF_RESET_FORBIDDEN` (use `/auth/mfa/disable`, which needs the password plus a code),
 unknown users are `404`, and accounts without MFA are `409 MFA_NOT_ENROLLED`.
+
+## Digital-twin recovery estimate
+
+`POST /twin/recovery/estimate` (admin, manager, technician) answers "if this target
+fails now, how long until subscribers are back and what revenue is exposed?" It is
+**read-only** (`readOnly: true`, `executesCommands: false`), **deterministic** (same
+inputs + same clock ⇒ identical output) and never contacts network equipment.
+
+```json
+{
+  "type": "olt_failure",
+  "id": "olt_abc123",
+  "crewSize": 2,
+  "batchSize": 25,
+  "travelBufferMinutes": 30,
+  "diagnosisMinutes": 60,
+  "repairMinutesPerOnu": 20,
+  "partsLeadTimeHours": 0,
+  "workdayMinutes": 480,
+  "openJobsPerTechnician": 3
+}
+```
+
+Every optional input above is validated (`400` with the offending field). Response sections:
+
+| Section | Contents |
+|---|---|
+| `impact` | ONUs on the target, mapped subscribers, active vs inactive, unmapped ONUs |
+| `timing` | parts wait, travel buffer, diagnosis, repair minutes, total work minutes, shifts, `estimatedRepairMinutes`, `estimatedRestorationAt` |
+| `technicians` | requested vs applied crew, pool size, available count, open jobs, per-technician load (from the real job board) |
+| `batches` | sequential restoration batches: subscribers, ONUs, cumulative `restoreOffsetMinutes`, `estimatedRestoreAt` |
+| `revenue` | `monthlyRecurringAtRisk` (active subscribers only), downtime minutes, hourly rate, MRR-prorated `estimatedRevenueExposure` |
+| `assumptions` / `limitations` | the exact numbers used and everything the model does **not** know |
+| `confidence` | `level` + `score` (≤ 0.85) + reasons; no live telemetry means never "high" |
+
+`node_failure` returns `mapped: false` with a reason: no subscriber→node dependency exists in
+the data model, so the estimator refuses to invent one. `POST /twin/simulate` keeps returning
+`recovery: null` (unchanged contract). Cross-tenant targets are `404`, identical to missing ones.
 
 ## OpenAPI document
 

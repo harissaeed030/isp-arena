@@ -15,6 +15,7 @@ const path = require('path');
 const express = require('express');
 const { readDB, updateDB, uid } = require('./db');
 const scheduler = require('./services/workflow-scheduler');
+const twinRecovery = require('./services/twin-recovery');
 const { authRequired, requireRole, requireStepUp } = require('./middleware/auth');
 const { getStore } = require('./middleware/rate-store');
 const backup = require('./backup');
@@ -558,6 +559,40 @@ router.post('/twin/simulate', authRequired, requireRole('admin', 'manager'), (re
   }
 
   return res.status(400).json({ error: 'type must be olt_failure or node_failure.' });
+});
+
+/**
+ * Deterministic recovery estimate for a failed target. Read-only: it computes
+ * from the recorded snapshot and never contacts or configures network equipment.
+ * `/twin/simulate` keeps returning `recovery: null` for backward compatibility.
+ */
+router.post('/twin/recovery/estimate', authRequired, requireRole('admin', 'manager', 'technician'), (req, res) => {
+  const { type, id } = req.body || {};
+  if (!['olt_failure', 'node_failure'].includes(String(type || ''))) {
+    return res.status(400).json({ error: "type must be 'olt_failure' or 'node_failure'." });
+  }
+  if (!id || typeof id !== 'string' || id.length > 64) {
+    return res.status(400).json({ error: 'id is required (the OLT or node id to fail).' });
+  }
+  const parsed = twinRecovery.parseInput(req.body || {});
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+
+  const db = readDB();
+  const tenantOf = (rec) => rec.tenantId || DEFAULT_TENANT;
+  const myTenant = req.user.tenantId || DEFAULT_TENANT;
+  const scope = {
+    olts: scoped(db.olts || [], req),
+    onus: scoped(db.onus || [], req),
+    nodes: scoped(db.nodes || [], req),
+    customers: scoped(db.customers || [], req),
+    jobs: scoped(db.jobs || [], req),
+    technicianIds: (db.users || [])
+      .filter((u) => u.role === 'technician' && (req.user.role === 'super_admin' || tenantOf(u) === myTenant))
+      .map((u) => u.id),
+  };
+  const result = twinRecovery.estimateRecovery({ db, scope, type, id, input: parsed.value });
+  if (result.error) return res.status(result.error.status).json({ error: result.error.message });
+  res.json(result.estimate);
 });
 
 // ------------------------------------------------------------ event log (read)

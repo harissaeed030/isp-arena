@@ -28,7 +28,9 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 |---|---|---|
 | Topology graph (`/twin/state`) | IMPLEMENTED | OLT → ONU → customer edges from real tables, explicit coverage flags |
 | Failure simulation (`/twin/simulate`) | IMPLEMENTED | `olt_failure` (impacted ONUs/customers, revenue at risk), `node_failure` returns `mapped:false` |
-| Recovery modelling | NOT IMPLEMENTED | `recovery` is returned as `null`; no ETA model exists |
+| Recovery estimation (`/twin/recovery/estimate`) | IMPLEMENTED | Deterministic, read-only estimator: repair duration from operator-supplied minutes per ONU and crew size, travel buffer, parts lead time, working-shift model, technician availability/workload from the real job board, sequential subscriber restoration batches, MRR-prorated revenue exposure, explicit `assumptions`, `confidence` (never above 0.85) and `limitations`. `/twin/simulate` still returns `recovery: null` |
+| Technician / repair-time modelling | IMPLEMENTED | Crew capped by the actual technician pool; per-technician open-job load; repair time is an operator input, not invented telemetry |
+| Recovery confidence indicators | IMPLEMENTED | Score built from mapping completeness, technician availability, supplied lead time, and an explicit "no live telemetry" penalty |
 | Live telemetry ingestion | BLOCKED | Requires OLT/ONT polling; no hardware integration is faked |
 | Fibre/GIS geometry | NOT IMPLEMENTED | No coordinates or fibre runs in the schema |
 | What-if planner UI | NOT IMPLEMENTED | Needs a canvas; the API contract is ready |
