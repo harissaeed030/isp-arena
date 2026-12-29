@@ -10,6 +10,7 @@ const v5Routes = require('./routes-v5');
 const { securityHeaders, apiLimiter } = require('./middleware/security');
 const { csrfProtection } = require('./middleware/auth');
 const { auditLog } = require('./middleware/audit');
+const { eventLog } = require('./middleware/events');
 
 function createApp({ bootstrapDb = true } = {}) {
   if (bootstrapDb) {
@@ -64,6 +65,7 @@ function createApp({ bootstrapDb = true } = {}) {
 
   app.use('/api', apiLimiter);
   app.use('/api', auditLog);
+  app.use('/api', eventLog);
   app.use('/api', routes);
   app.use('/api', enterpriseRoutes);
   app.use('/api', expansionRoutes);

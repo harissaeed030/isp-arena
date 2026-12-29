@@ -38,6 +38,7 @@ PPPoE secrets are encrypted (AES-256-GCM) and never returned; KYC numbers are ma
 | AI governance | `POST /ai/kill-switch` | Admin (super admin / tenant admin); per-tenant daily budget and kill switch |
 | AI approvals | `GET /ai/proposals?status=`, `POST /ai/proposals/:id/approve`, `POST /ai/proposals/:id/reject` | Admin-only decisions; dual control; 7-day TTL; only `open_review_ticket` is executable |
 | Digital twin | `GET /twin/state`, `POST /twin/simulate` | Graph built from OLT/ONU/customer rows plus configured nodes; simulations are read-only |
+| Events | `GET /events?type=&since=&limit=` | Append-only log of successful writes; tenant-scoped; bounded by `settings.events` (`retentionDays` 30, `maxRows` 5000, min 50); no mutation routes |
 | Platform | `GET /platform/status`, `GET /platform/health/deep` | Deep health returns `503` when any probe fails; tenant count only for platform owners |
 
 Agent error codes: `400 PROMPT_INJECTION`, `400 INVALID_INPUT`, `403 AI_DISABLED`,
@@ -50,7 +51,10 @@ admin must approve the proposal (dual control — the proposer cannot approve th
 permissions and network configuration are always manual, and approval is refused while the
 kill switch is on. Decisions and executions are written to the audit log.
 Simulations return `mapped: false` with an explicit `reason` when no dependency data exists
-instead of inventing impact. See [V5 roadmap](V5_ROADMAP.md).
+instead of inventing impact. Events are recorded from real, successful API writes only (`auth.login`, `auth.session`,
+`ai.agent_run`, `ai.proposal_decision`, `ai.kill_switch`, `api.write`); failed requests are
+never recorded and the log holds no credentials. It is a durable bounded log, **not** a
+message broker or stream. See [V5 roadmap](V5_ROADMAP.md).
 
 ## Authentication
 

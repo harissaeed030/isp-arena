@@ -80,4 +80,4 @@ function auditLog(req, res, next) {
   next();
 }
 
-module.exports = { auditLog };
+module.exports = { auditLog, describe };

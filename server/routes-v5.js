@@ -17,6 +17,7 @@ const { readDB, updateDB, uid } = require('./db');
 const { authRequired, requireRole } = require('./middleware/auth');
 const { getStore } = require('./middleware/rate-store');
 const backup = require('./backup');
+const { eventConfig } = require('./middleware/events');
 
 const router = express.Router();
 const DEFAULT_TENANT = 'tnt_default';
@@ -557,6 +558,33 @@ router.post('/twin/simulate', authRequired, requireRole('admin', 'manager'), (re
   return res.status(400).json({ error: 'type must be olt_failure or node_failure.' });
 });
 
+// ------------------------------------------------------------ event log (read)
+router.get('/events', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const cfg = eventConfig(db);
+  let limit = 50;
+  if (req.query.limit !== undefined) {
+    if (!/^\d+$/.test(String(req.query.limit))) return res.status(400).json({ error: 'limit must be a positive integer.' });
+    limit = Math.min(200, Math.max(1, Number(req.query.limit)));
+  }
+  let rows = scoped(db.events || [], req);
+  if (req.query.type !== undefined) {
+    const type = String(req.query.type);
+    rows = rows.filter((e) => e.type === type);
+  }
+  if (req.query.since !== undefined) {
+    const since = Date.parse(String(req.query.since));
+    if (!Number.isFinite(since)) return res.status(400).json({ error: 'since must be an ISO timestamp.' });
+    rows = rows.filter((e) => Date.parse(e.at) >= since);
+  }
+  const counts = rows.reduce((acc, e) => { acc[e.type] = (acc[e.type] || 0) + 1; return acc; }, {});
+  res.json({
+    total: rows.length, returned: Math.min(rows.length, limit),
+    retention: { enabled: cfg.enabled, retentionDays: cfg.retentionDays, maxRows: cfg.maxRows },
+    counts, events: rows.slice(0, limit),
+  });
+});
+
 // ------------------------------------------------------- platform observability
 function platformStatus(req) {
   const db = readDB();
@@ -583,6 +611,7 @@ function platformStatus(req) {
       collections: {
         customers: db.customers?.length || 0, invoices: db.invoices?.length || 0, payments: db.payments?.length || 0,
         users: db.users?.length || 0, aiRuns: db.aiRuns?.length || 0, aiProposals: db.aiProposals?.length || 0,
+        events: db.events?.length || 0,
       },
       sqlite: sqliteStatus,
     },
@@ -601,6 +630,7 @@ function platformStatus(req) {
       };
     })(),
     backups,
+    events: { ...eventConfig(db), retained: db.events?.length || 0 },
     tenants: req.user.role === 'super_admin' ? (db.tenants || []).length : null,
   };
 }

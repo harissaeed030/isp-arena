@@ -39,7 +39,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 |---|---|---|
 | Platform status | IMPLEMENTED | `GET /platform/status`: version, schema, data backend, AI config, security posture, integration readiness |
 | Deep health | IMPLEMENTED | `GET /platform/health/deep`: DB read, SQLite `PRAGMA quick_check`, backup dir, rate-limit store; `503` on failure |
-| Event streaming / time series / warehouse | NOT IMPLEMENTED | `events`/`workflows` collections are reserved (schema v5) but no producer/consumer runs |
+| Durable event log | IMPLEMENTED | `GET /events`, schema v7; records successful writes only (`auth.login`, `ai.agent_run`, `api.write`, …), appended synchronously before the response, pruned by age (30 d) and rows (5000, floor 50), tenant-scoped, no credentials |
+| Event streaming / time series / warehouse | NOT IMPLEMENTED | No broker, consumer groups or columnar store; the log is polled, not streamed. `workflows` remains reserved |
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
 | OpenAPI / SDK / contract tests | NOT IMPLEMENTED | API is documented in `docs/API.md` only |
@@ -60,16 +61,20 @@ hardware/credential decision from the operator.
    dependency data is reported as `mapped:false`, never invented.
 3. **No autonomous mutation.** Agents cannot write billing, permissions, customer data or
    network configuration; proposed actions are approval-flagged and unexecuted.
-4. **Tenant isolation everywhere.** Every tool reads through the same tenant-scoped store as
+4. **Real activity only.** The event log records successful API writes; there are no synthetic or backfilled telemetry events.
+
+5. **Tenant isolation everywhere.** Every tool reads through the same tenant-scoped store as
    the REST API; the 19 V5 tests plus the existing IDOR suites enforce it.
-5. **Reversible schema.** JSON schema v6 adds `aiRuns`, `aiProposals`, `workflows`, `events`
-   and `settings.ai` (dual control + TTL); `migrateJSON` upgrades v4 data in place and fresh seeds are already
+6. **Reversible, fail-closed schema.** JSON schema v7 adds `aiRuns`, `aiProposals`, `workflows`,
+   `events`, `settings.ai` (dual control + TTL) and `settings.events` (retention). Upgrading a
+   pre-V5 database keeps business rows byte-identical and brings AI up **disabled with the kill
+   switch on** until an operator opts in; `migrateJSON` upgrades v4 data in place and fresh seeds are already
    normalised.
 
 ## Next safe increments (in dependency order)
 
 1. ~~Approval queue + executor with dual control and full audit~~ (shipped in schema v6).
-2. Event log producer for `events` with retention, then a read API (foundation for stages 3/4).
+2. ~~Event log producer for `events` with retention + read API~~ (shipped in schema v7); next: consumer/automation rules over the log.
 3. Live twin telemetry as a **read-only adapter** once OLT credentials exist (currently BLOCKED).
 4. OpenAPI generation from the existing routers, then contract tests.
 5. MFA + device trust before any marketplace/plugin work.

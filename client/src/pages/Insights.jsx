@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck } from 'lucide-react';
-import { api, money, num } from '../lib/api';
+import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity } from 'lucide-react';
+import { api, money, num, fmtDateTime } from '../lib/api';
 import { Badge, Card, SectionTitle, Spinner, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
 
@@ -19,6 +19,7 @@ export default function Insights() {
   const [answer, setAnswer] = useState(null);
   const [asking, setAsking] = useState(false);
   const [queue, setQueue] = useState(null);
+  const [events, setEvents] = useState([]);
   const [decision, setDecision] = useState('');
 
   const canDecide = ['admin', 'super_admin'].includes(user?.role);
@@ -27,6 +28,7 @@ export default function Insights() {
   useEffect(() => {
     api.get('/assistant/insights').then(setData).catch((e) => setErr(e.message));
     loadQueue();
+    api.get('/events?limit=8').then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
   }, []);
 
   const decide = async (id, action) => {
@@ -194,6 +196,27 @@ export default function Insights() {
           )}
         </Card>
       </div>
+
+      <Card className="p-5">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <Activity size={16} className="text-brand-600" />
+          <h3 className="font-bold">Platform activity</h3>
+          <Badge tone="slate">append-only log</Badge>
+        </div>
+        {events.length === 0 ? <EmptyState title="No recorded activity yet" hint="Successful writes appear here, bounded by retention." /> : (
+          <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+            {events.map((e) => (
+              <li key={e.id} className="flex items-start justify-between gap-3 py-2">
+                <div>
+                  <p className="font-medium">{e.action}</p>
+                  <p className="text-[11px] text-slate-500">{e.actorName || 'System'} · {e.method} {e.path}</p>
+                </div>
+                <span className="shrink-0 text-[11px] text-slate-400">{fmtDateTime(e.at)}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
     </div>
   );
 }
