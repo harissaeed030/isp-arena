@@ -211,12 +211,23 @@ test('bulk customer actions are restricted to managers', async () => {
 
 test('audit trail records mutations and is admin/manager only', async () => {
   const auth = await tokenFor('admin@isparena.com', 'admin123');
-  await fetch(`${base}/api/settings`, { method: 'PUT', headers: auth, body: JSON.stringify({ tagline: 'Fast. Reliable. Connected.' }) });
+  const put = await fetch(`${base}/api/settings`, { method: 'PUT', headers: auth, body: JSON.stringify({ tagline: 'Fast. Reliable. Connected.' }) });
+  assert.equal(put.status, 200);
 
-  const res = await fetch(`${base}/api/audit?limit=5`, { headers: auth });
-  assert.equal(res.status, 200);
-  const data = await res.json();
+  // The audit middleware writes on the response's `finish` event, which can land
+  // a moment after the client sees the response. Poll briefly instead of assuming
+  // the write is already visible (this used to flake in CI).
+  let data;
+  let seen = false;
+  for (let i = 0; i < 40 && !seen; i += 1) {
+    const res = await fetch(`${base}/api/audit?limit=5`, { headers: auth });
+    assert.equal(res.status, 200);
+    data = await res.json();
+    seen = data.items?.[0]?.action === 'Updated settings';
+    if (!seen) await new Promise((r) => setTimeout(r, 25));
+  }
   assert.ok(data.total > 0);
+  assert.ok(seen, `expected the settings audit entry, got ${JSON.stringify(data.items?.[0])}`);
   assert.equal(data.items[0].action, 'Updated settings');
   assert.equal(data.items[0].role, 'admin');
 
