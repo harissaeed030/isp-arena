@@ -103,7 +103,7 @@ function inScope(record, scope) {
 }
 
 /** Idempotent migration of the JSON store for tenancy + sessions. */
-const SCHEMA_VERSION = 8;
+const SCHEMA_VERSION = 9;
 
 function migrateJSON(db) {
   let changed = false;
@@ -155,6 +155,11 @@ function migrateJSON(db) {
   }
   if (!db.settings.workflows) {
     db.settings.workflows = { enabled: true, maxRulesPerTenant: 20, maxProposalsPerRun: 10 };
+    changed = true;
+  }
+  if (!db.settings.security) {
+    // Default is opt-in: no role is forced to enroll until an admin says so.
+    db.settings.security = { requireMfaForRoles: [] };
     changed = true;
   }
   // Upgrade path: add the platform owner to *demo* databases only (never in production),

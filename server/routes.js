@@ -246,6 +246,13 @@ router.post('/auth/mfa/disable', authRequired, (req, res) => {
   const user = db.users.find((u) => u.id === req.user.id);
   if (!user) return res.status(404).json({ error: 'User not found.' });
   if (!user.mfa?.enabled) return res.status(409).json({ error: 'Two-factor authentication is not enabled.', code: 'MFA_NOT_ENABLED' });
+  const requiredRoles = readDB().settings?.security?.requireMfaForRoles;
+  if (Array.isArray(requiredRoles) && requiredRoles.includes(user.role)) {
+    return res.status(403).json({
+      error: 'Your role is required to use two-factor authentication by policy. An administrator must change the policy first.',
+      code: 'MFA_REQUIRED_BY_POLICY',
+    });
+  }
   if (!req.body?.password || !bcrypt.compareSync(String(req.body.password), user.password)) {
     return res.status(403).json({ error: 'Password is incorrect.', code: 'INVALID_PASSWORD' });
   }
@@ -267,6 +274,8 @@ router.get('/auth/me', authRequired, (req, res) => {
       customerId: user.customerId || null, tenantId: user.tenantId || null, branchId: user.branchId || null,
       permissions: permissionsFor(user),
       mfaEnabled: Boolean(user.mfa?.enabled),
+      mfaRequiredByPolicy: Array.isArray(db.settings?.security?.requireMfaForRoles)
+        && db.settings.security.requireMfaForRoles.includes(user.role),
       mfaBackupCodesRemaining: user.mfa?.enabled ? (user.mfa.backupCodeHashes || []).length : 0,
       tenant: (db.tenants || []).find((t) => t.id === user.tenantId) || null,
       branch: (db.branches || []).find((b) => b.id === user.branchId) || null,

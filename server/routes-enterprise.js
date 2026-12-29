@@ -5,7 +5,7 @@
 const express = require('express');
 const router = express.Router();
 const { readDB, updateDB, uid } = require('./db');
-const { authRequired, requirePermission } = require('./middleware/auth');
+const { authRequired, requirePermission, requireRole } = require('./middleware/auth');
 const { scopeFor, isSuperAdmin } = require('./tenancy');
 const sqlite = require('./db/sqlite');
 const backup = require('./backup');
@@ -483,6 +483,57 @@ router.delete('/backups/:id', ...need('backups.manage'), (req, res) => {
 router.get('/backups/integrity', ...need('backups.view'), (req, res) => res.json(backup.integrityCheck()));
 
 // ================= security =================
+const STAFF_ROLES = ['admin', 'manager', 'support', 'technician', 'customer'];
+// The platform owner stays break-glass: policy can never lock the owner out.
+const POLICY_ROLES = STAFF_ROLES.filter((r) => r !== 'super_admin');
+
+function mfaPolicyView(db) {
+  const requiredRoles = Array.isArray(db.settings?.security?.requireMfaForRoles)
+    ? db.settings.security.requireMfaForRoles : [];
+  const byRole = {};
+  for (const role of STAFF_ROLES) {
+    const users = (db.users || []).filter((u) => u.role === role);
+    byRole[role] = { users: users.length, enrolled: users.filter((u) => u.mfa?.enabled).length };
+  }
+  const unenrolledRequired = (db.users || []).filter((u) => requiredRoles.includes(u.role) && !u.mfa?.enabled);
+  return {
+    requiredRoles,
+    enforced: requiredRoles.length > 0,
+    roles: STAFF_ROLES,
+    byRole,
+    usersRequiredWithoutMfa: unenrolledRequired.map((u) => ({ id: u.id, name: u.name, role: u.role })),
+  };
+}
+
+router.get('/security/mfa-policy', ...need('security.view'), (req, res) => {
+  res.json(mfaPolicyView(readDB()));
+});
+
+router.put('/security/mfa-policy', authRequired, requireRole('admin'), (req, res) => {
+  const raw = req.body?.requiredRoles;
+  if (!Array.isArray(raw)) return res.status(400).json({ error: 'requiredRoles must be an array of roles.' });
+  const unique = [...new Set(raw.map((r) => String(r)))];
+  const invalid = unique.filter((r) => !POLICY_ROLES.includes(r));
+  if (invalid.length) {
+    return res.status(400).json({
+      error: `Role(s) cannot be enforced by policy: ${invalid.join(', ')}. Allowed: ${POLICY_ROLES.join(', ')}. The platform owner remains break-glass.`,
+      code: 'INVALID_ROLE',
+    });
+  }
+  const updated = updateDB((db) => {
+    db.settings.security = { ...(db.settings.security || {}), requireMfaForRoles: unique };
+    db.auditLog = db.auditLog || [];
+    db.auditLog.unshift({
+      id: uid('aud'), at: new Date().toISOString(), userId: req.user.id, userName: req.user.name, role: req.user.role,
+      tenantId: req.user.tenantId || null, action: 'Updated MFA policy',
+      detail: unique.length ? `MFA required for: ${unique.join(', ')}` : 'MFA no longer required for any role',
+      status: 200, ip: req.ip,
+    });
+    return mfaPolicyView(db);
+  });
+  res.json(updated);
+});
+
 router.get('/security/status', ...need('security.view'), (req, res) => {
   const db = readDB();
   res.json({
@@ -495,6 +546,11 @@ router.get('/security/status', ...need('security.view'), (req, res) => {
     backups: backup.listBackups().length,
     sqlite: sqlite.isAvailable(),
     auditEntries: (db.auditLog || []).length,
+    mfa: {
+      requiredRoles: Array.isArray(db.settings?.security?.requireMfaForRoles) ? db.settings.security.requireMfaForRoles : [],
+      usersEnrolled: (db.users || []).filter((u) => u.mfa?.enabled).length,
+      usersRequiredWithoutMfa: (db.users || []).filter((u) => (db.settings?.security?.requireMfaForRoles || []).includes(u.role) && !u.mfa?.enabled).length,
+    },
   });
 });
 

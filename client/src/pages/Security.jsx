@@ -26,6 +26,9 @@ export default function Security() {
   const [mfaDisable, setMfaDisable] = useState({ password: '', code: '' });
   const [mfaErr, setMfaErr] = useState('');
   const [mfaMsg, setMfaMsg] = useState('');
+  const [mfaPolicy, setMfaPolicy] = useState(null);
+  const [policyRoles, setPolicyRoles] = useState([]);
+  const [policyMsg, setPolicyMsg] = useState('');
 
   const canManage = hasPerm(user, 'backups.manage');
   const canViewSecurity = hasPerm(user, 'security.view');
@@ -36,6 +39,9 @@ export default function Security() {
     api.get('/backups').then(setBackups).catch(() => {});
     api.get('/backups/integrity').then(setIntegrity).catch(() => {});
     api.get('/auth/me').then((r) => setMfaEnabled(Boolean(r.user?.mfaEnabled))).catch(() => {});
+    api.get('/security/mfa-policy')
+      .then((p) => { setMfaPolicy(p); setPolicyRoles(p.requiredRoles || []); })
+      .catch(() => setMfaPolicy(null));
   };
   useEffect(() => { load(); }, []);
 
@@ -94,6 +100,15 @@ export default function Security() {
       setMfaEnabled(false); setMfaBackupCodes(null); setMfaDisable({ password: '', code: '' });
       setMfaMsg('Two-factor authentication disabled.');
     } catch (e) { setMfaErr(e.message); }
+  };
+
+  const savePolicy = async () => {
+    setPolicyMsg('');
+    try {
+      const p = await api.put('/security/mfa-policy', { requiredRoles: policyRoles });
+      setMfaPolicy(p); setPolicyRoles(p.requiredRoles || []);
+      setPolicyMsg(p.enforced ? `MFA now required for: ${p.requiredRoles.join(', ')}.` : 'MFA enforcement removed.');
+    } catch (e) { setPolicyMsg(e.message); }
   };
 
   if (!canViewSecurity) return <Card className="p-6 text-sm text-rose-700">You do not have permission to view security settings.</Card>;
@@ -168,6 +183,40 @@ export default function Security() {
               <input className="input" placeholder="123456 or backup code" value={mfaDisable.code} onChange={(e) => setMfaDisable({ ...mfaDisable, code: e.target.value })} aria-label="Disable code" />
               <button className="btn-danger btn-sm" onClick={disableMfa} disabled={!mfaDisable.password || mfaDisable.code.trim().length < 6}>Disable two-factor</button>
             </div>
+          )}
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2">
+            <ShieldCheck size={16} className="text-brand-600" />
+            <h3 className="font-bold">MFA enforcement</h3>
+            <Badge tone={mfaPolicy?.enforced ? 'amber' : 'slate'}>{mfaPolicy?.enforced ? 'policy active' : 'optional'}</Badge>
+          </div>
+          {!mfaPolicy ? <p className="text-sm text-slate-500">Policy is visible to admins only.</p> : (
+            <>
+              <p className="text-sm text-slate-500">
+                Required roles must enroll before they can use the API beyond enrollment and read-only security views.
+                The platform owner stays break-glass.
+              </p>
+              <div className="mt-3 flex flex-wrap gap-3">
+                {(mfaPolicy.roles || []).map((role) => (
+                  <label key={role} className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={policyRoles.includes(role)}
+                      disabled={!canManage}
+                      onChange={(e) => setPolicyRoles(e.target.checked ? [...policyRoles, role] : policyRoles.filter((r) => r !== role))}
+                    />
+                    {role}
+                  </label>
+                ))}
+              </div>
+              {mfaPolicy.usersRequiredWithoutMfa?.length > 0 && (
+                <p className="mt-2 text-xs text-amber-700">{mfaPolicy.usersRequiredWithoutMfa.length} account(s) still need to enroll.</p>
+              )}
+              {policyMsg && <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{policyMsg}</p>}
+              {canManage && <button className="btn-primary btn-sm mt-3" onClick={savePolicy}>Save policy</button>}
+            </>
           )}
         </Card>
 
