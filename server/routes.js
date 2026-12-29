@@ -23,6 +23,34 @@ function scoped(list, req) {
   if (s.tenantId) return list.filter((x) => inScope(x, { tenantId: s.tenantId }));
   return list;
 }
+const DEFAULT_TENANT_ID = 'tnt_default';
+
+// Records created before tenancy (or by system jobs) belong to the default tenant.
+function recordTenant(rec) {
+  return (rec && rec.tenantId) || DEFAULT_TENANT_ID;
+}
+function userTenant(req) {
+  if (req.user.role === 'super_admin') {
+    return req.query.tenantId || req.headers['x-tenant-id'] || null;
+  }
+  return req.user.tenantId || DEFAULT_TENANT_ID;
+}
+function canAccessTenant(req, rec) {
+  const t = userTenant(req);
+  if (!t) return true; // super admin browsing without a tenant filter
+  return recordTenant(rec) === t;
+}
+function scopeStamp(req) {
+  return {
+    tenantId: userTenant(req) || DEFAULT_TENANT_ID,
+    branchId: req.user.branchId || req.body?.branchId || null,
+  };
+}
+function canAccessCustomer(req, customer) {
+  if (!customer) return false;
+  if (req.user.role === 'customer') return customer.id === req.user.customerId;
+  return canAccessTenant(req, customer);
+}
 function monthKey(offset = 0) { const d = new Date(); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 7); }
 function enrichCustomer(db, c) {
   const plan = db.plans.find((p) => p.id === c.planId);
@@ -223,6 +251,8 @@ router.get('/dashboard', authRequired, (req, res) => {
 router.get('/customers', authRequired, (req, res) => {
   const db = readDB();
   let list = scoped(db.customers, req).map((c) => enrichCustomer(db, c));
+  // Portal customers only ever see their own subscriber record.
+  if (req.user.role === 'customer') list = list.filter((c) => c.id === req.user.customerId);
   const q = (req.query.q || '').toLowerCase();
   if (q) list = list.filter((c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.phone.includes(q) || c.id.toLowerCase().includes(q));
   if (req.query.status) list = list.filter((c) => c.status === req.query.status);
@@ -235,7 +265,8 @@ router.get('/customers', authRequired, (req, res) => {
 router.get('/customers/:id', authRequired, (req, res) => {
   const db = readDB();
   const c = db.customers.find((x) => x.id === req.params.id);
-  if (!c) return res.status(404).json({ error: 'Customer not found.' });
+  // 404 (not 403) for other tenants/customers so IDs cannot be enumerated
+  if (!c || !canAccessCustomer(req, c)) return res.status(404).json({ error: 'Customer not found.' });
   const invoices = db.invoices.filter((i) => i.customerId === c.id).sort((a, b) => b.month.localeCompare(a.month));
   const tickets = db.tickets.filter((t) => t.customerId === c.id).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const usage = db.usage.find((u) => u.customerId === c.id);
@@ -248,7 +279,12 @@ router.post('/customers', authRequired, requireRole('admin', 'manager', 'support
   if (!b.name || !b.email || !b.phone) return res.status(400).json({ error: 'Name, email and phone required.' });
   const created = updateDB((db) => {
     const id = `cus_${String(db.customers.length + 1).padStart(4, '0')}_${Date.now().toString(36).slice(-3)}`;
-    const cust = { id, name: b.name, email: b.email, phone: b.phone, cnic: b.cnic || '', city: b.city || 'Karachi', area: b.area || '', address: b.address || '', status: b.status || 'pending', joinDate: new Date().toISOString().slice(0, 10), planId: b.planId || db.plans[0].id, balance: 0, notes: b.notes || '' };
+    const cust = {
+      id, name: b.name, email: b.email, phone: b.phone, cnic: b.cnic || '', city: b.city || 'Karachi',
+      area: b.area || '', address: b.address || '', status: b.status || 'pending',
+      joinDate: new Date().toISOString().slice(0, 10), planId: b.planId || db.plans[0].id,
+      balance: 0, notes: b.notes || '', ...scopeStamp(req),
+    };
     db.customers.push(cust);
     db.subscriptions.push({ id: uid('sub'), customerId: id, planId: cust.planId, status: cust.status === 'active' ? 'active' : 'pending', installDate: cust.joinDate, routerModel: b.routerModel || 'TP-Link Archer C6', ipAddress: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0 });
     db.usage.push({ id: uid('use'), customerId: id, weekly: [], totalDownload: 0, totalUpload: 0 });
@@ -257,14 +293,36 @@ router.post('/customers', authRequired, requireRole('admin', 'manager', 'support
   res.status(201).json(created);
 });
 
+const CUSTOMER_EDITABLE = ['name', 'email', 'phone', 'cnic', 'city', 'area', 'address', 'planId', 'status', 'notes'];
+const CUSTOMER_STATUSES = ['active', 'pending', 'suspended', 'churned'];
+
 router.put('/customers/:id', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  // Authorize against the stored record before mutating anything.
+  const before = readDB();
+  const existing = before.customers.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessCustomer(req, existing)) return res.status(404).json({ error: 'Customer not found.' });
+
+  const b = req.body || {};
+  if (b.status && !CUSTOMER_STATUSES.includes(b.status)) {
+    return res.status(400).json({ error: `status must be one of ${CUSTOMER_STATUSES.join(', ')}.` });
+  }
+  if (b.planId && !before.plans.some((p) => p.id === b.planId)) {
+    return res.status(400).json({ error: 'Unknown planId.' });
+  }
+
   const updated = updateDB((db) => {
     const c = db.customers.find((x) => x.id === req.params.id);
     if (!c) return null;
-    Object.assign(c, req.body || {});
-    delete c.id;
+    // Explicit allow-list: tenantId, branchId, balance, id and any other
+    // internal fields can never be written through this endpoint.
+    CUSTOMER_EDITABLE.forEach((key) => {
+      if (b[key] !== undefined) c[key] = b[key];
+    });
     const sub = db.subscriptions.find((s) => s.customerId === c.id);
-    if (sub) { if (req.body.planId) sub.planId = req.body.planId; if (req.body.status) sub.status = req.body.status === 'active' ? 'active' : req.body.status === 'suspended' ? 'suspended' : req.body.status === 'churned' ? 'cancelled' : 'pending'; }
+    if (sub) {
+      if (b.planId) sub.planId = b.planId;
+      if (b.status) sub.status = b.status === 'active' ? 'active' : b.status === 'suspended' ? 'suspended' : b.status === 'churned' ? 'cancelled' : 'pending';
+    }
     return c;
   });
   if (!updated) return res.status(404).json({ error: 'Customer not found.' });
@@ -272,11 +330,29 @@ router.put('/customers/:id', authRequired, requireRole('admin', 'manager', 'supp
 });
 
 router.delete('/customers/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const before = readDB();
+  const existing = before.customers.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessCustomer(req, existing)) return res.status(404).json({ error: 'Customer not found.' });
+
+  // Financial history must survive: refuse hard deletes once money is involved.
+  const financial = before.invoices.filter((i) => i.customerId === existing.id).length
+    + before.payments.filter((p) => p.customerId === existing.id).length;
+  if (financial > 0) {
+    return res.status(409).json({
+      error: 'Customer has invoices or payments and cannot be deleted. Set status to "churned" to keep the financial history.',
+      invoices: before.invoices.filter((i) => i.customerId === existing.id).length,
+      payments: before.payments.filter((p) => p.customerId === existing.id).length,
+    });
+  }
+
   const ok = updateDB((db) => {
     const idx = db.customers.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return false;
     db.customers.splice(idx, 1);
     db.subscriptions = db.subscriptions.filter((s) => s.customerId !== req.params.id);
+    db.tickets = db.tickets.filter((t) => t.customerId !== req.params.id);
+    db.jobs = db.jobs.filter((j) => j.customerId !== req.params.id);
+    db.usage = db.usage.filter((u) => u.customerId !== req.params.id);
     return true;
   });
   if (!ok) return res.status(404).json({ error: 'Customer not found.' });
@@ -364,14 +440,14 @@ router.post('/invoices/generate', authRequired, requireRole('admin', 'manager'),
   const { month } = req.body || {};
   const targetMonth = month || monthKey(0);
   const result = updateDB((db) => {
-    const active = db.customers.filter((c) => c.status === 'active');
+    const active = db.customers.filter((c) => c.status === 'active' && canAccessTenant(req, c));
     let created = 0, skipped = 0;
     active.forEach((c) => {
       const exists = db.invoices.some((i) => i.customerId === c.id && i.month === targetMonth);
       if (exists) { skipped++; return; }
       const plan = db.plans.find((p) => p.id === c.planId);
       const price = plan ? plan.price : 0;
-      db.invoices.push({ id: uid('inv'), customerId: c.id, planId: c.planId, month: targetMonth, issueDate: `${targetMonth}-05`, dueDate: `${targetMonth}-20`, amount: price, paidAmount: 0, status: 'pending', method: null, createdAt: new Date().toISOString().slice(0, 10) });
+      db.invoices.push({ id: uid('inv'), customerId: c.id, planId: c.planId, month: targetMonth, issueDate: `${targetMonth}-05`, dueDate: `${targetMonth}-20`, amount: price, paidAmount: 0, status: 'pending', method: null, createdAt: new Date().toISOString().slice(0, 10), tenantId: recordTenant(c), branchId: c.branchId || null });
       created++;
     });
     return { created, skipped, month: targetMonth };
@@ -382,10 +458,17 @@ router.post('/invoices/generate', authRequired, requireRole('admin', 'manager'),
 router.post('/invoices', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const b = req.body || {};
   if (!b.customerId) return res.status(400).json({ error: 'customerId required.' });
+  const before = readDB();
+  const target = before.customers.find((x) => x.id === b.customerId);
+  if (!target || !canAccessCustomer(req, target)) return res.status(404).json({ error: 'Customer not found.' });
+  const amount = Number(b.amount);
+  if (b.amount !== undefined && (!Number.isFinite(amount) || amount < 0)) {
+    return res.status(400).json({ error: 'amount must be a positive number.' });
+  }
   const created = updateDB((db) => {
     const c = db.customers.find((x) => x.id === b.customerId);
     const plan = db.plans.find((p) => p.id === (b.planId || (c && c.planId)));
-    const inv = { id: uid('inv'), customerId: b.customerId, planId: b.planId || (c && c.planId), month: b.month || monthKey(0), issueDate: b.issueDate || new Date().toISOString().slice(0, 10), dueDate: b.dueDate || new Date().toISOString().slice(0, 10), amount: Number(b.amount || (plan ? plan.price : 0)), paidAmount: 0, status: 'pending', method: null, createdAt: new Date().toISOString().slice(0, 10) };
+    const inv = { id: uid('inv'), customerId: b.customerId, planId: b.planId || (c && c.planId), month: b.month || monthKey(0), issueDate: b.issueDate || new Date().toISOString().slice(0, 10), dueDate: b.dueDate || new Date().toISOString().slice(0, 10), amount: b.amount !== undefined ? amount : Number(plan ? plan.price : 0), paidAmount: 0, status: 'pending', method: null, createdAt: new Date().toISOString().slice(0, 10), tenantId: recordTenant(c), branchId: c?.branchId || null };
     db.invoices.push(inv);
     return inv;
   });
@@ -394,14 +477,23 @@ router.post('/invoices', authRequired, requireRole('admin', 'manager'), (req, re
 
 router.put('/invoices/:id/pay', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const { amount, method } = req.body || {};
+  const before = readDB();
+  const existing = before.invoices.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Invoice not found.' });
+  if (existing.status === 'paid') return res.status(409).json({ error: 'Invoice is already fully paid.' });
+
+  const outstanding = Math.round((existing.amount - (existing.paidAmount || 0)) * 100) / 100;
+  const pay = amount === undefined || amount === null ? outstanding : Number(amount);
+  if (!Number.isFinite(pay) || pay <= 0) return res.status(400).json({ error: 'Payment amount must be greater than zero.' });
+  if (pay - outstanding > 0.009) return res.status(400).json({ error: `Payment exceeds the outstanding balance of ${outstanding}.` });
+
   const updated = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === req.params.id);
     if (!inv) return null;
-    const pay = Number(amount ?? (inv.amount - (inv.paidAmount || 0)));
-    inv.paidAmount = (inv.paidAmount || 0) + pay;
+    inv.paidAmount = Math.round(((inv.paidAmount || 0) + pay) * 100) / 100;
     inv.method = method || inv.method || 'Cash';
     inv.status = inv.paidAmount >= inv.amount ? 'paid' : 'pending';
-    db.payments.push({ id: uid('pay'), invoiceId: inv.id, customerId: inv.customerId, amount: pay, method: inv.method, date: new Date().toISOString().slice(0, 10), reference: `TXN${Math.floor(Math.random() * 900000 + 100000)}` });
+    db.payments.push({ id: uid('pay'), invoiceId: inv.id, customerId: inv.customerId, amount: pay, method: inv.method, date: new Date().toISOString().slice(0, 10), reference: `TXN${Math.floor(Math.random() * 900000 + 100000)}`, tenantId: recordTenant(inv), recordedBy: req.user.id });
     return inv;
   });
   if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
@@ -409,11 +501,25 @@ router.put('/invoices/:id/pay', authRequired, requireRole('admin', 'manager', 's
   res.json({ ...updated, autoReactivated: Boolean(reactivation.reactivated) });
 });
 
+const INVOICE_EDITABLE = ['amount', 'issueDate', 'dueDate', 'month', 'method', 'status', 'notes'];
+const INVOICE_STATUSES = ['pending', 'overdue', 'paid', 'cancelled'];
+
 router.put('/invoices/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const before = readDB();
+  const existing = before.invoices.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Invoice not found.' });
+
+  const b = req.body || {};
+  if (b.status && !INVOICE_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid invoice status.' });
+  if (b.amount !== undefined && (!Number.isFinite(Number(b.amount)) || Number(b.amount) < 0)) return res.status(400).json({ error: 'amount must be a positive number.' });
+
   const updated = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === req.params.id);
     if (!inv) return null;
-    Object.assign(inv, req.body || {}); delete inv.id; return inv;
+    INVOICE_EDITABLE.forEach((key) => {
+      if (b[key] !== undefined) inv[key] = key === 'amount' ? Number(b[key]) : b[key];
+    });
+    return inv;
   });
   if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
   res.json(updated);
@@ -429,10 +535,14 @@ router.get('/payments', authRequired, (req, res) => {
 router.post('/payments', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const b = req.body || {};
   if (!b.invoiceId || !b.amount) return res.status(400).json({ error: 'invoiceId and amount required.' });
+  const preCheck = readDB();
+  const targetInvoice = preCheck.invoices.find((x) => x.id === b.invoiceId);
+  if (!targetInvoice || !canAccessTenant(req, targetInvoice)) return res.status(404).json({ error: 'Invoice not found.' });
+  if (!Number.isFinite(Number(b.amount)) || Number(b.amount) <= 0) return res.status(400).json({ error: 'amount must be greater than zero.' });
   const created = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === b.invoiceId);
     if (!inv) return null;
-    const pay = { id: uid('pay'), invoiceId: b.invoiceId, customerId: inv.customerId, amount: Number(b.amount), method: b.method || 'Cash', date: b.date || new Date().toISOString().slice(0, 10), reference: b.reference || `TXN${Math.floor(Math.random() * 900000 + 100000)}` };
+    const pay = { id: uid('pay'), invoiceId: b.invoiceId, customerId: inv.customerId, amount: Number(b.amount), method: b.method || 'Cash', date: b.date || new Date().toISOString().slice(0, 10), reference: b.reference || `TXN${Math.floor(Math.random() * 900000 + 100000)}`, tenantId: recordTenant(inv) };
     db.payments.push(pay);
     inv.paidAmount = (inv.paidAmount || 0) + pay.amount;
     inv.status = inv.paidAmount >= inv.amount ? 'paid' : 'pending';
@@ -458,23 +568,55 @@ router.get('/tickets/:id', authRequired, (req, res) => {
   const db = readDB();
   const t = db.tickets.find((x) => x.id === req.params.id);
   if (!t) return res.status(404).json({ error: 'Ticket not found.' });
-  res.json({ ...t, customer: db.customers.find((c) => c.id === t.customerId) });
+  const customer = db.customers.find((c) => c.id === t.customerId);
+  const allowed = req.user.role === 'customer'
+    ? t.customerId === req.user.customerId
+    : canAccessTenant(req, t) && (!customer || canAccessTenant(req, customer));
+  if (!allowed) return res.status(404).json({ error: 'Ticket not found.' });
+  res.json({ ...t, customer });
 });
 router.post('/tickets', authRequired, (req, res) => {
   const b = req.body || {};
-  if (!b.subject || !b.customerId) return res.status(400).json({ error: 'subject and customerId required.' });
+  // A customer can only open tickets for their own account; a spoofed id is a hard error.
+  if (req.user.role === 'customer' && b.customerId && b.customerId !== req.user.customerId) {
+    return res.status(403).json({ error: 'You can only open tickets for your own account.' });
+  }
+  const customerId = req.user.role === 'customer' ? req.user.customerId : b.customerId;
+  if (!b.subject || !customerId) return res.status(400).json({ error: 'subject and customerId required.' });
+  const before = readDB();
+  const customer = before.customers.find((c) => c.id === customerId);
+  if (!customer || !canAccessCustomer(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
   const created = updateDB((db) => {
-    const t = { id: uid('tkt'), customerId: b.customerId, subject: b.subject, category: b.category || 'General', priority: b.priority || 'medium', status: 'open', assignee: b.assignee || null, createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10), description: b.description || '', messages: [{ from: 'customer', text: b.description || b.subject, date: new Date().toISOString().slice(0, 10) }] };
+    const t = {
+      id: uid('tkt'), customerId, subject: b.subject, category: b.category || 'General',
+      priority: b.priority || 'medium', status: 'open', assignee: b.assignee || null,
+      createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10),
+      description: b.description || '', messages: [{ from: req.user.role === 'customer' ? 'customer' : 'support', text: b.description || b.subject, date: new Date().toISOString().slice(0, 10) }],
+      tenantId: recordTenant(customer), branchId: customer.branchId || null,
+    };
     db.tickets.push(t);
     return t;
   });
   res.status(201).json(created);
 });
-router.put('/tickets/:id', authRequired, (req, res) => {
+const TICKET_EDITABLE = ['subject', 'category', 'priority', 'status', 'assignee', 'description'];
+const TICKET_STATUSES = ['open', 'in-progress', 'pending', 'resolved', 'closed'];
+
+router.put('/tickets/:id', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
+  const before = readDB();
+  const existing = before.tickets.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Ticket not found.' });
+
+  const b = req.body || {};
+  if (b.status && !TICKET_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid ticket status.' });
+  if (b.priority && !['low', 'medium', 'high', 'urgent'].includes(b.priority)) return res.status(400).json({ error: 'Invalid priority.' });
+
   const updated = updateDB((db) => {
     const t = db.tickets.find((x) => x.id === req.params.id);
     if (!t) return null;
-    Object.assign(t, req.body || {}); delete t.id; delete t.messages;
+    TICKET_EDITABLE.forEach((key) => {
+      if (b[key] !== undefined) t[key] = b[key];
+    });
     t.updatedAt = new Date().toISOString().slice(0, 10);
     return t;
   });
@@ -484,6 +626,12 @@ router.put('/tickets/:id', authRequired, (req, res) => {
 router.post('/tickets/:id/message', authRequired, (req, res) => {
   const { text } = req.body || {};
   if (!text) return res.status(400).json({ error: 'text required.' });
+  const before = readDB();
+  const ticket = before.tickets.find((x) => x.id === req.params.id);
+  const allowed = ticket && (req.user.role === 'customer'
+    ? ticket.customerId === req.user.customerId
+    : canAccessTenant(req, ticket));
+  if (!allowed) return res.status(404).json({ error: 'Ticket not found.' });
   const updated = updateDB((db) => {
     const t = db.tickets.find((x) => x.id === req.params.id);
     if (!t) return null;
@@ -560,23 +708,40 @@ router.get('/jobs', authRequired, (req, res) => {
 router.post('/jobs', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const b = req.body || {};
   if (!b.title) return res.status(400).json({ error: 'title required.' });
+  if (b.customerId) {
+    const customer = readDB().customers.find((c) => c.id === b.customerId);
+    if (!customer || !canAccessCustomer(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
+  }
   const created = updateDB((db) => {
-    const j = { id: uid('job'), title: b.title, customerId: b.customerId || null, technicianId: b.technicianId || null, type: b.type || 'installation', status: b.status || 'scheduled', date: b.date || new Date().toISOString().slice(0, 10), priority: b.priority || 'medium', notes: b.notes || '' };
+    const j = { id: uid('job'), title: b.title, customerId: b.customerId || null, technicianId: b.technicianId || null, type: b.type || 'installation', status: b.status || 'scheduled', date: b.date || new Date().toISOString().slice(0, 10), priority: b.priority || 'medium', notes: b.notes || '', ...scopeStamp(req) };
     db.jobs.push(j);
     return j;
   });
   res.status(201).json(created);
 });
+const JOB_EDITABLE = ['title', 'customerId', 'technicianId', 'type', 'status', 'date', 'priority', 'notes'];
+const JOB_STATUSES = ['scheduled', 'in-progress', 'completed', 'cancelled'];
+
 router.put('/jobs/:id', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
+  const before = readDB();
+  const existing = before.jobs.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Job not found.' });
+  const b = req.body || {};
+  if (b.status && !JOB_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid job status.' });
   const updated = updateDB((db) => {
     const j = db.jobs.find((x) => x.id === req.params.id);
     if (!j) return null;
-    Object.assign(j, req.body || {}); delete j.id; return j;
+    JOB_EDITABLE.forEach((key) => {
+      if (b[key] !== undefined) j[key] = b[key];
+    });
+    return j;
   });
   if (!updated) return res.status(404).json({ error: 'Job not found.' });
   res.json(updated);
 });
 router.delete('/jobs/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const existing = readDB().jobs.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Job not found.' });
   const ok = updateDB((db) => {
     const idx = db.jobs.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return false;
@@ -784,7 +949,8 @@ router.post('/portal/tickets', authRequired, (req, res) => {
   const b = req.body || {};
   if (!b.subject) return res.status(400).json({ error: 'subject required.' });
   const created = updateDB((db) => {
-    const t = { id: uid('tkt'), customerId: req.user.customerId, subject: b.subject, category: b.category || 'General', priority: b.priority || 'medium', status: 'open', assignee: null, createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10), description: b.description || '', messages: [{ from: 'customer', text: b.description || b.subject, date: new Date().toISOString().slice(0, 10) }] };
+    const portalCustomer = db.customers.find((c) => c.id === req.user.customerId);
+    const t = { id: uid('tkt'), customerId: req.user.customerId, subject: b.subject, category: b.category || 'General', priority: b.priority || 'medium', status: 'open', assignee: null, createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10), description: b.description || '', messages: [{ from: 'customer', text: b.description || b.subject, date: new Date().toISOString().slice(0, 10) }], tenantId: recordTenant(portalCustomer), branchId: portalCustomer?.branchId || null };
     db.tickets.push(t);
     return t;
   });
@@ -827,10 +993,14 @@ router.post('/customers/bulk', authRequired, requireRole('admin', 'manager'), (r
 
   const result = updateDB((db) => {
     let affected = 0;
+    let skipped = 0;
     ids.forEach((id) => {
       const c = db.customers.find((x) => x.id === id);
-      if (!c) return;
+      if (!c || !canAccessCustomer(req, c)) { skipped += 1; return; }
       if (action === 'delete') {
+        // Bulk delete must never destroy financial history.
+        const financial = db.invoices.some((i) => i.customerId === id) || db.payments.some((p) => p.customerId === id);
+        if (financial) { skipped += 1; return; }
         db.customers = db.customers.filter((x) => x.id !== id);
         db.subscriptions = db.subscriptions.filter((s) => s.customerId !== id);
       } else if (action === 'invoice') {
@@ -845,7 +1015,7 @@ router.post('/customers/bulk', authRequired, requireRole('admin', 'manager'), (r
       }
       affected++;
     });
-    return { affected, action };
+    return { affected, skipped, action };
   });
   res.json(result);
 });
@@ -855,7 +1025,8 @@ router.get('/invoices/:id', authRequired, (req, res) => {
   const db = readDB();
   const inv = db.invoices.find((x) => x.id === req.params.id);
   if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
-  if (req.user.role === 'customer' && inv.customerId !== req.user.customerId) return res.status(403).json({ error: 'Forbidden.' });
+  if (req.user.role === 'customer' && inv.customerId !== req.user.customerId) return res.status(404).json({ error: 'Invoice not found.' });
+  if (req.user.role !== 'customer' && !canAccessTenant(req, inv)) return res.status(404).json({ error: 'Invoice not found.' });
   res.json({
     invoice: inv,
     customer: db.customers.find((c) => c.id === inv.customerId),
@@ -872,7 +1043,7 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
   const smtp = db.settings?.integrations?.smtp;
   const wanted = Array.isArray(ids) && ids.length ? ids : null;
   const targets = (wanted ? db.invoices.filter((i) => wanted.includes(i.id)) : db.invoices.filter((i) => i.status === 'overdue'))
-    .filter((i) => i.status !== 'paid');
+    .filter((i) => i.status !== 'paid' && canAccessTenant(req, i));
 
   // Bounded delivery: never hold an HTTP request open for N × SMTP timeout.
   const MAX_EMAILS = 25;
@@ -985,6 +1156,7 @@ router.post('/inventory', authRequired, requireRole('admin', 'manager'), (req, r
       total, assigned: 0, inStock: total, cost: Number(b.cost || 0),
       location: b.location || 'Central Warehouse Karachi', supplier: b.supplier || '',
       reorderLevel: Number(b.reorderLevel || 5), updatedAt: new Date().toISOString().slice(0, 10),
+      ...scopeStamp(req),
     };
     db.inventory.push(item);
     return item;
@@ -1059,6 +1231,7 @@ router.post('/leads', authRequired, requireRole('admin', 'manager', 'support'), 
       area: b.area || '', address: b.address || '', source: b.source || 'Website', stage: b.stage || 'new',
       planId: b.planId || db.plans[0].id, value: Number(b.value || 0), owner: b.owner || req.user.id,
       notes: b.notes || '', createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10),
+      ...scopeStamp(req),
     };
     db.leads.push(lead);
     return lead;
@@ -1099,6 +1272,7 @@ router.post('/leads/:id/convert', authRequired, requireRole('admin', 'manager', 
       city: lead.city, area: lead.area, address: lead.address, status: 'pending',
       joinDate: new Date().toISOString().slice(0, 10), planId: lead.planId, balance: 0,
       notes: `Converted from lead ${lead.id}`,
+      tenantId: recordTenant(lead), branchId: lead.branchId || null,
     };
     db.customers.push(customer);
     db.subscriptions = db.subscriptions || [];
@@ -1130,7 +1304,7 @@ router.post('/expenses', authRequired, requireRole('admin', 'manager'), (req, re
   const created = updateDB((db) => {
     db.expenses = db.expenses || [];
     const date = b.date || new Date().toISOString().slice(0, 10);
-    const exp = { id: uid('exp'), category: b.category, description: b.description || '', amount: Number(b.amount), date, month: date.slice(0, 7), method: b.method || 'Bank Transfer', vendor: b.vendor || '', createdBy: req.user.id };
+    const exp = { id: uid('exp'), category: b.category, description: b.description || '', amount: Number(b.amount), date, month: date.slice(0, 7), method: b.method || 'Bank Transfer', vendor: b.vendor || '', createdBy: req.user.id, ...scopeStamp(req) };
     db.expenses.push(exp);
     return exp;
   });

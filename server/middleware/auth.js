@@ -16,6 +16,10 @@ function resolveSecret() {
 
 const JWT_SECRET = resolveSecret();
 
+if (JWT_SECRET === DEV_SECRET && !['production', 'test'].includes(process.env.NODE_ENV)) {
+  console.warn('[security] Using the development JWT secret. Set JWT_SECRET before exposing this instance.');
+}
+
 function signToken(user) {
   return jwt.sign(
     {
@@ -28,7 +32,7 @@ function signToken(user) {
       tv: user.tokenVersion || 0,
     },
     JWT_SECRET,
-    { expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    { algorithm: 'HS256', expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
   );
 }
 
@@ -37,7 +41,8 @@ function authRequired(req, res, next) {
   const token = header.startsWith('Bearer ') ? header.slice(7) : null;
   if (!token) return res.status(401).json({ error: 'Missing token. Please login.' });
   try {
-    const payload = jwt.verify(token, JWT_SECRET);
+    // Pin the algorithm: a token claiming alg=none (or any other family) is rejected.
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
     const db = readDB();
     const user = db.users.find((u) => u.id === payload.id);
     if (!user) return res.status(401).json({ error: 'User not found.' });
