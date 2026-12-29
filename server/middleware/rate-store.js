@@ -78,7 +78,7 @@ function getStore() {
   if (store) return store;
   const mode = (process.env.RATE_LIMIT_STORE || 'memory').toLowerCase();
   if (mode === 'sqlite') {
-    let available = false;
+    let available;
     try {
       available = require('../db/sqlite').isAvailable();
     } catch { available = false; }

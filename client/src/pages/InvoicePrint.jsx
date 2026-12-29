@@ -16,7 +16,11 @@ export default function InvoicePrint() {
 
   const { invoice, customer, plan, subscription, payments, settings } = data;
   const balance = invoice.amount - (invoice.paidAmount || 0);
-  const tax = Math.round(invoice.amount - invoice.amount / (1 + (settings.taxRate || 0) / 100));
+  // Use the rate captured on the invoice when available. The company-wide
+  // taxRate is only a fallback for older invoices without that field.
+  const taxRate = Number(invoice.taxPercent ?? settings.taxRate ?? 0);
+  const effectiveTaxRate = Number.isFinite(taxRate) ? taxRate : 0;
+  const tax = Math.round(invoice.amount - invoice.amount / (1 + effectiveTaxRate / 100));
   const subtotal = invoice.amount - tax;
 
   return (
@@ -79,7 +83,7 @@ export default function InvoicePrint() {
                 <td className="px-3 py-3 text-right text-sm font-semibold">{money(subtotal)}</td>
               </tr>
               <tr className="border-b border-slate-100">
-                <td className="px-3 py-3 text-sm text-slate-700">Tax ({settings.taxRate}%)</td>
+                <td className="px-3 py-3 text-sm text-slate-700">Tax ({effectiveTaxRate}%)</td>
                 <td className="px-3 py-3" />
                 <td className="px-3 py-3 text-right text-sm font-semibold">{money(tax)}</td>
               </tr>

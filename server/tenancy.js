@@ -6,6 +6,7 @@ const DEFAULT_TENANT = 'tnt_default';
 const DEFAULT_BRANCH = 'brn_main';
 
 const PERMISSION_GROUPS = {
+  plans: ['view', 'manage'],
   customers: ['view', 'create', 'update', 'delete'],
   billing: ['view', 'create', 'update', 'delete'],
   tickets: ['view', 'create', 'update', 'assign'],
@@ -35,6 +36,7 @@ const ROLE_PERMISSIONS = {
   super_admin: ['*'],
   admin: ALL_PERMISSIONS.filter((p) => !p.startsWith('tenants.')),
   manager: [
+    'plans.view', 'plans.manage',
     'customers.view', 'customers.create', 'customers.update', 'customers.delete',
     'billing.view', 'billing.create', 'billing.update', 'billing.delete',
     'tickets.view', 'tickets.create', 'tickets.update', 'tickets.assign',
@@ -89,6 +91,24 @@ function isSuperAdmin(user) {
   return user?.role === 'super_admin';
 }
 
+/**
+ * Describe the break-glass demo account without exposing its credentials.
+ * `wouldInject` is true only when an existing demo database has no owner and
+ * the operator explicitly enabled the development/demo injection path.
+ */
+function demoSuperAdminStatus(db) {
+  const users = Array.isArray(db?.users) ? db.users : [];
+  const isDemoDatabase = users.some((u) => u.email === 'admin@isparena.com');
+  const hasSuperAdmin = users.some((u) => u.role === 'super_admin');
+  const injectionEnabled = process.env.ISP_SEED_DEMO === '1' || process.env.NODE_ENV === 'development';
+  return {
+    injectionEnabled,
+    isDemoDatabase,
+    accountPresent: hasSuperAdmin,
+    wouldInject: Boolean(injectionEnabled && isDemoDatabase && !hasSuperAdmin),
+  };
+}
+
 /** Tenant scope for a user: super admins see everything (optional ?tenantId=). */
 function scopeFor(user, req) {
   if (isSuperAdmin(user)) {
@@ -98,7 +118,10 @@ function scopeFor(user, req) {
 }
 
 function inScope(record, scope) {
-  if (!scope || scope.all) return true;
+  if (!scope) return true;
+  // `all` means the platform-wide view only when no tenant was explicitly
+  // selected. A super admin's ?tenantId=/x-tenant-id must still narrow results.
+  if (scope.all && !scope.tenantId) return true;
   return (record.tenantId || DEFAULT_TENANT) === scope.tenantId;
 }
 
@@ -162,11 +185,14 @@ function migrateJSON(db) {
     db.settings.security = { requireMfaForRoles: [] };
     changed = true;
   }
-  // Upgrade path: add the platform owner to *demo* databases only (never in production),
-  // and only if the bundled demo accounts are present. Existing rows are never touched.
-  const isDemoDb = db.users.some((u) => u.email === 'admin@isparena.com');
-  const hasSuperAdmin = db.users.some((u) => u.role === 'super_admin');
-  if (process.env.NODE_ENV !== 'production' && isDemoDb && !hasSuperAdmin) {
+  // Upgrade path: add the platform owner to demo databases, but ONLY when the
+  // operator explicitly opts in. A staging environment holding copied production
+  // data must never silently gain a known-credential super admin.
+  //   NODE_ENV=development  → injected (local demo convenience)
+  //   ISP_SEED_DEMO=1       → injected (explicit opt-in for tests/demos)
+  //   anything else         → never injected
+  const demoStatus = demoSuperAdminStatus(db);
+  if (demoStatus.wouldInject) {
     const bcrypt = require('bcryptjs');
     db.users.push({
       id: 'usr_super', name: 'Platform Owner', email: 'super@isparena.com',
@@ -183,5 +209,5 @@ function migrateJSON(db) {
 
 module.exports = {
   DEFAULT_TENANT, DEFAULT_BRANCH, PERMISSION_GROUPS, ALL_PERMISSIONS, ROLE_PERMISSIONS,
-  permissionsFor, can, isSuperAdmin, scopeFor, inScope, migrateJSON,
+  permissionsFor, can, isSuperAdmin, demoSuperAdminStatus, scopeFor, inScope, migrateJSON,
 };

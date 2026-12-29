@@ -66,7 +66,7 @@ async function send(cfg, { to, text }, { fetchImpl = globalThis.fetch } = {}) {
   }
 
   const raw = await res.text();
-  let data = null;
+  let data;
   try { data = raw ? JSON.parse(raw) : null; } catch { data = { raw }; }
 
   if (!res.ok) {

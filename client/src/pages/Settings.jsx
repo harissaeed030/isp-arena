@@ -14,6 +14,10 @@ export default function Settings() {
     try { await api.put('/settings', s); setSaved(true); setTimeout(() => setSaved(false), 2500); }
     catch (e) { setErr(e.message); }
   };
+  const updateTaxRate = (value) => {
+    // Keep the legacy field and the canonical billing setting in sync.
+    setS({ ...s, taxRate: value, billing: { ...(s.billing || {}), taxPercent: value } });
+  };
 
   if (!s) return <Spinner />;
 
@@ -47,7 +51,7 @@ export default function Settings() {
                   {['PKR', 'USD', 'AED', 'INR', 'SAR'].map((c) => <option key={c}>{c}</option>)}
                 </Select>
               </Field>
-              <Field label="Tax rate (%)"><Input type="number" value={s.taxRate} onChange={(e) => setS({ ...s, taxRate: Number(e.target.value) })} /></Field>
+              <Field label="Tax rate (%)"><Input type="number" value={s.billing?.taxPercent ?? s.taxRate ?? 0} onChange={(e) => updateTaxRate(Number(e.target.value))} /></Field>
               <Field label="Invoice day"><Input type="number" min="1" max="28" value={s.billingDay} onChange={(e) => setS({ ...s, billingDay: Number(e.target.value) })} /></Field>
             </div>
           </Card>

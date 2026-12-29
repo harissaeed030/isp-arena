@@ -89,7 +89,6 @@ async function command(socket, reader, line, timeout, stage) {
 function encodeHeader(value) {
   const str = String(value ?? '');
   // RFC 2047 for non-ASCII subjects
-  // eslint-disable-next-line no-control-regex
   if (/^[\x20-\x7e]*$/.test(str)) return str;
   return `=?UTF-8?B?${Buffer.from(str, 'utf8').toString('base64')}?=`;
 }

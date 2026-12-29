@@ -6,7 +6,7 @@ const express = require('express');
 const router = express.Router();
 const { readDB, updateDB, uid } = require('./db');
 const { authRequired, requirePermission, requireRole } = require('./middleware/auth');
-const { scopeFor, isSuperAdmin } = require('./tenancy');
+const { scopeFor, isSuperAdmin, demoSuperAdminStatus } = require('./tenancy');
 const sqlite = require('./db/sqlite');
 const backup = require('./backup');
 const mikrotik = require('./integrations/mikrotik');
@@ -41,6 +41,11 @@ function maskSecret(v) {
   if (!v) return null;
   return `${'•'.repeat(Math.max(4, Math.min(10, String(v).length)))}`;
 }
+function publicCustomer(customer) {
+  if (!customer) return null;
+  const { pppoeSecretEnc, ...safe } = customer;
+  return { ...safe, pppoeConfigured: Boolean(pppoeSecretEnc) };
+}
 function integrationConfig(db) {
   db.settings.integrations = db.settings.integrations || {};
   return db.settings.integrations;
@@ -48,6 +53,13 @@ function integrationConfig(db) {
 function mikrotikConfig(db) {
   const cfg = integrationConfig(db).mikrotik || {};
   return { host: cfg.host, port: cfg.port || 8728, username: cfg.username, password: cfg.password, tls: Boolean(cfg.tls), timeout: cfg.timeout || 5000 };
+}
+
+// Tenant visibility for relational-backed records (IPAM pools) and branches.
+function recordVisible(req, rec) {
+  if (!rec) return false;
+  if (isSuperAdmin(req.user)) return true;
+  return (rec.tenantId || 'tnt_default') === (req.user.tenantId || 'tnt_default');
 }
 
 // ================= tenancy =================
@@ -128,6 +140,10 @@ router.get('/branches', ...need('branches.view'), (req, res) => {
 router.post('/branches', ...need('branches.manage'), (req, res) => {
   const { name, code, city, address, phone, tenantId } = req.body || {};
   if (!name || !code) return res.status(400).json({ error: 'name and code are required.' });
+  // Only the platform owner may create branches for a tenant other than their own.
+  if (tenantId && !isSuperAdmin(req.user) && tenantId !== (req.user.tenantId || 'tnt_default')) {
+    return res.status(403).json({ error: 'Only the platform owner can create branches for another tenant.' });
+  }
   const created = updateDB((db) => {
     const tId = tenantId || req.user.tenantId || 'tnt_default';
     if (!db.tenants.some((t) => t.id === tId)) return { error: 'Unknown tenant.' };
@@ -147,6 +163,9 @@ router.post('/branches', ...need('branches.manage'), (req, res) => {
 });
 
 router.put('/branches/:id', ...need('branches.manage'), (req, res) => {
+  const before = readDB();
+  const existing = (before.branches || []).find((x) => x.id === req.params.id);
+  if (!recordVisible(req, existing)) return res.status(404).json({ error: 'Branch not found.' });
   const updated = updateDB((db) => {
     const b = (db.branches || []).find((x) => x.id === req.params.id);
     if (!b) return null;
@@ -163,6 +182,9 @@ router.put('/branches/:id', ...need('branches.manage'), (req, res) => {
 });
 
 router.delete('/branches/:id', ...need('branches.manage'), (req, res) => {
+  const before = readDB();
+  const existing = (before.branches || []).find((x) => x.id === req.params.id);
+  if (!recordVisible(req, existing)) return res.status(404).json({ error: 'Branch not found.' });
   const result = updateDB((db) => {
     if (req.params.id === 'brn_main') return { error: 'The head office branch cannot be deleted.' };
     const inUse = db.customers.some((c) => c.branchId === req.params.id);
@@ -216,6 +238,10 @@ router.post('/ipam/pools', ...need('ipam.manage'), (req, res) => {
   const parsed = parseCidr(cidr);
   if (!name || !parsed) return res.status(400).json({ error: 'name and a valid cidr (/8../30) are required.' });
   const tenantId = req.user.tenantId || 'tnt_default';
+  if (branchId) {
+    const branch = (readDB().branches || []).find((b) => b.id === branchId);
+    if (!branch || (branch.tenantId || 'tnt_default') !== tenantId) return res.status(404).json({ error: 'Branch not found.' });
+  }
   const d = sqlite.getDB();
   sqlite.migrate({ silent: true });
   try {
@@ -235,6 +261,9 @@ router.post('/ipam/pools', ...need('ipam.manage'), (req, res) => {
 
 router.delete('/ipam/pools/:id', ...need('ipam.manage'), (req, res) => {
   const d = sqlite.getDB();
+  const pool = d.prepare('SELECT * FROM ip_pools WHERE id = ?').get(req.params.id);
+  // IPAM pools are per-tenant: a tenant manager cannot delete another tenant's pool.
+  if (!recordVisible(req, pool)) return res.status(404).json({ error: 'Pool not found.' });
   const active = d.prepare("SELECT COUNT(*) c FROM ip_allocations WHERE pool_id = ? AND status != 'released'").get(req.params.id).c;
   if (active > 0) return res.status(400).json({ error: `Pool still has ${active} active allocation(s). Release them first.` });
   const r = d.prepare('DELETE FROM ip_pools WHERE id = ?').run(req.params.id);
@@ -244,16 +273,22 @@ router.delete('/ipam/pools/:id', ...need('ipam.manage'), (req, res) => {
 
 router.get('/ipam/pools/:id/allocations', ...need('ipam.view'), (req, res) => {
   const d = sqlite.getDB();
+  const pool = d.prepare('SELECT * FROM ip_pools WHERE id = ?').get(req.params.id);
+  if (!recordVisible(req, pool)) return res.status(404).json({ error: 'Pool not found.' });
   const rows = d.prepare('SELECT * FROM ip_allocations WHERE pool_id = ? ORDER BY ip').all(req.params.id);
   const db = readDB();
-  res.json(rows.map((r) => ({ ...r, customer: db.customers.find((c) => c.id === r.customerId) || null })));
+  res.json(rows.map((r) => {
+    const customer = db.customers.find((c) => c.id === r.customerId);
+    return { ...r, customer: customer && recordVisible(req, customer) ? publicCustomer(customer) : null };
+  }));
 });
 
 router.post('/ipam/pools/:id/allocate', ...need('ipam.manage'), (req, res) => {
   const { customerId, requestedIp } = req.body || {};
   const d = sqlite.getDB();
   const pool = d.prepare('SELECT * FROM ip_pools WHERE id = ?').get(req.params.id);
-  if (!pool) return res.status(404).json({ error: 'Pool not found.' });
+  // A tenant manager cannot allocate addresses from another tenant's pool.
+  if (!recordVisible(req, pool)) return res.status(404).json({ error: 'Pool not found.' });
   const parsed = parseCidr(pool.cidr);
   if (!parsed) return res.status(400).json({ error: 'Pool CIDR is invalid.' });
 
@@ -273,7 +308,11 @@ router.post('/ipam/pools/:id/allocate', ...need('ipam.manage'), (req, res) => {
 
   if (customerId) {
     const db = readDB();
-    if (!db.customers.some((c) => c.id === customerId)) return res.status(400).json({ error: 'Customer not found.' });
+    const customer = db.customers.find((c) => c.id === customerId);
+    if (!customer || !recordVisible(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
+    if ((customer.tenantId || 'tnt_default') !== (pool.tenantId || 'tnt_default')) {
+      return res.status(400).json({ error: 'Customer and IP pool must belong to the same tenant.' });
+    }
     const existing = d.prepare("SELECT ip FROM ip_allocations WHERE customer_id = ? AND status = 'allocated'").get(customerId);
     if (existing) return res.status(409).json({ error: `Customer already has ${existing.ip} allocated. Release it first.` });
   }
@@ -291,6 +330,9 @@ router.post('/ipam/pools/:id/allocate', ...need('ipam.manage'), (req, res) => {
 
 router.post('/ipam/allocations/:id/release', ...need('ipam.manage'), (req, res) => {
   const d = sqlite.getDB();
+  const alloc = d.prepare('SELECT * FROM ip_allocations WHERE id = ?').get(req.params.id);
+  const pool = alloc ? d.prepare('SELECT * FROM ip_pools WHERE id = ?').get(alloc.pool_id) : null;
+  if (!recordVisible(req, pool)) return res.status(404).json({ error: 'Active allocation not found.' });
   const r = d.prepare("UPDATE ip_allocations SET status = 'released', released_at = ? WHERE id = ? AND status != 'released'")
     .run(new Date().toISOString(), req.params.id);
   if (!r.changes) return res.status(404).json({ error: 'Active allocation not found.' });
@@ -407,7 +449,7 @@ router.post('/integrations/mikrotik/pppoe', ...need('integrations.manage'), asyn
   try {
     await mikrotik.withClient(cfg, (c) => c.addPppoeSecret({ name: username, password, profile, comment: 'provisioned by ISP Arena' }));
     updateDB((d) => {
-      d.notifications.unshift({ id: uid('ntf'), title: 'PPPoE secret created', message: `${username} provisioned on ${cfg.host}.`, type: 'network', read: false, date: new Date().toISOString() });
+      d.notifications.unshift({ id: uid('ntf'), title: 'PPPoE secret created', message: `${username} provisioned on ${cfg.host}.`, type: 'network', read: false, date: new Date().toISOString(), tenantId: req.user.tenantId || 'tnt_default', branchId: req.user.branchId || null });
     });
     res.status(201).json({ ok: true, username, host: cfg.host });
   } catch (err) {
@@ -466,18 +508,20 @@ router.post('/backups/:id/verify', ...need('backups.view'), (req, res) => {
 });
 
 router.post('/backups/:id/restore', ...need('backups.manage'), (req, res) => {
-  if (!['super_admin', 'admin'].includes(req.user.role)) return res.status(403).json({ error: 'Only super admins or admins can restore backups.' });
+  // A restore replaces the WHOLE platform (every tenant's JSON store + SQLite
+  // tables), so it is a platform-owner action only.
+  if (req.user.role !== 'super_admin') return res.status(403).json({ error: 'Only the platform owner can restore backups.' });
   try { res.json(backup.restoreBackup({ id: req.params.id }, { restoredBy: req.user.email })); }
   catch (err) { res.status(400).json({ error: err.message }); }
 });
 
 router.delete('/backups/:id', ...need('backups.manage'), (req, res) => {
-  const fs = require('fs');
-  const path = require('path');
-  const file = path.join(backup.BACKUP_DIR, `${req.params.id}.json`);
-  if (!fs.existsSync(file)) return res.status(404).json({ error: 'Backup not found.' });
-  fs.unlinkSync(file);
-  res.json({ ok: true });
+  try {
+    if (!backup.deleteBackup({ id: req.params.id })) return res.status(404).json({ error: 'Backup not found.' });
+    res.json({ ok: true });
+  } catch {
+    res.status(404).json({ error: 'Backup not found.' });
+  }
 });
 
 router.get('/backups/integrity', ...need('backups.view'), (req, res) => res.json(backup.integrityCheck()));
@@ -546,6 +590,7 @@ router.get('/security/status', ...need('security.view'), (req, res) => {
     backups: backup.listBackups().length,
     sqlite: sqlite.isAvailable(),
     auditEntries: (db.auditLog || []).length,
+    demoSuperAdmin: demoSuperAdminStatus(db),
     mfa: {
       requiredRoles: Array.isArray(db.settings?.security?.requireMfaForRoles) ? db.settings.security.requireMfaForRoles : [],
       usersEnrolled: (db.users || []).filter((u) => u.mfa?.enabled).length,
@@ -598,7 +643,7 @@ router.post('/integrations/smtp/send', ...need('integrations.manage'), async (re
   try {
     const result = await mailer.send(db.settings?.integrations?.smtp, { to, subject, text });
     updateDB((d) => {
-      d.notifications.unshift({ id: uid('ntf'), title: 'Email sent', message: `${to}: ${subject}`, type: 'info', read: false, date: new Date().toISOString() });
+      d.notifications.unshift({ id: uid('ntf'), title: 'Email sent', message: `${to}: ${subject}`, type: 'info', read: false, date: new Date().toISOString(), tenantId: req.user.tenantId || 'tnt_default', branchId: req.user.branchId || null });
     });
     res.json(result);
   } catch (err) {

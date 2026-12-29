@@ -73,8 +73,8 @@ switch (cmd) {
   migrate             apply pending SQLite migrations
   backup [note]       create a full backup (JSON + SQLite)
   backups             list backups
-  verify <id>         verify checksum and contents
-  restore <id>        restore (takes a safety snapshot first)
+  verify <id>         verify checksum and contents (id or filename)
+  restore <id>        restore (takes a safety snapshot first; id or filename)
   integrity           referential integrity check
   preflight           production readiness check (secrets, build, demo accounts, backups)
 `);

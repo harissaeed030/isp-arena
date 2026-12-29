@@ -281,6 +281,7 @@ router.post('/ai/agents/:id/run', authRequired, requireRole('admin', 'manager'),
 
   const rawInput = String(req.body?.input || '');
   if (rawInput.length > 500) return res.status(400).json({ error: 'input must be 500 characters or fewer.' });
+  // eslint-disable-next-line no-control-regex -- stripping control characters from untrusted input is the point
   const input = rawInput.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
   if (INJECTION_RE.test(input)) {
     return res.status(400).json({ error: 'Prompt-injection pattern detected; request refused.', code: 'PROMPT_INJECTION' });
@@ -604,6 +605,7 @@ function publicRule(r) {
   };
 }
 function cleanText(value) {
+  // eslint-disable-next-line no-control-regex -- stripping control characters from untrusted input is the point
   return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
 }
 function validateRule(body, { partial = false } = {}) {

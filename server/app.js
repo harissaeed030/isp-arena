@@ -91,7 +91,7 @@ function createApp({ bootstrapDb = true } = {}) {
     });
   }
 
-  app.use((err, req, res, next) => {
+  app.use((err, req, res, _next) => {
     if (err.type === 'entity.parse.failed' || (err instanceof SyntaxError && err.status === 400)) {
       return res.status(400).json({ error: 'Invalid JSON body.' });
     }

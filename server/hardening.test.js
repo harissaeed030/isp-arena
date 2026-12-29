@@ -95,7 +95,6 @@ test('rate limiter keys can be scoped to an account, not just an IP', () => {
     const res = { code: 200, headers: {}, set(k, v) { this.headers[k] = v; return this; }, status(c) { this.code = c; return this; }, json(b) { this.body = b; return this; } };
     return res;
   };
-  const next = () => { throw new Error('should have been limited'); };
   const reqA = { ip: '1.1.1.1', body: { email: 'victim@example.com' } };
   const reqB = { ip: '2.2.2.2', body: { email: 'victim@example.com' } };
 

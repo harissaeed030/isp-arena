@@ -17,7 +17,6 @@ const router = express.Router();
 const DEFAULT_TENANT = 'tnt_default';
 const DEFAULT_BRANCH = 'brn_main';
 const KYC_TYPES = ['cnic', 'passport', 'license', 'utility_bill', 'other'];
-const KYC_STATUSES = ['pending', 'verified', 'rejected'];
 const ONU_STATUSES = ['registered', 'online', 'offline', 'disabled'];
 const SLA_HOURS = { urgent: 2, high: 4, medium: 12, normal: 24, low: 72 };
 const PRIORITY_BUMP = { low: 'medium', medium: 'high', high: 'urgent', urgent: 'urgent' };
@@ -68,7 +67,12 @@ router.get('/customers/:id/history', authRequired, (req, res) => {
   const tickets = db.tickets.filter((t) => t.customerId === c.id).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   const jobs = (db.jobs || []).filter((j) => j.customerId === c.id).sort((a, b) => String(b.createdAt || b.date || '').localeCompare(String(a.createdAt || a.date || '')));
   const suspensions = (db.suspensionLog || []).filter((s) => s.customerId === c.id);
-  const reminders = (db.reminders || []).filter((r) => (r.invoices || []).some((i) => i.customerId === c.id));
+  const reminders = (db.reminders || []).filter((r) => {
+    // Reminder rows store invoiceId/customerId, not an `invoices` collection.
+    // Prefer the invoice relation so a stale customerId cannot leak history.
+    const invoice = r.invoiceId ? db.invoices.find((i) => i.id === r.invoiceId) : null;
+    return invoice ? invoice.customerId === c.id : r.customerId === c.id;
+  });
 
   const billed = round2(invoices.reduce((s, i) => s + Number(i.amount || 0), 0));
   const collected = round2(invoices.reduce((s, i) => s + Number(i.paidAmount || 0), 0));
@@ -367,7 +371,17 @@ router.post('/tickets/:id/escalate', authRequired, requireRole('admin', 'manager
 });
 
 // ------------------------------------------------------------------- assistant
-function buildInsights(db) {
+function buildInsights(db, req) {
+  // The assistant is read-only, but its answers must still be tenant-scoped.
+  db = {
+    ...db,
+    customers: scopedList(db.customers || [], req),
+    invoices: scopedList(db.invoices || [], req),
+    payments: scopedList(db.payments || [], req),
+    tickets: scopedList(db.tickets || [], req),
+    nodes: scopedList(db.nodes || [], req),
+    inventory: scopedList(db.inventory || [], req),
+  };
   const active = db.customers.filter((c) => c.status === 'active');
   const suspended = db.customers.filter((c) => c.status === 'suspended');
   const churned = db.customers.filter((c) => c.status === 'churned');
@@ -471,13 +485,13 @@ function classifyQuestion(question) {
 
 router.get('/assistant/insights', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
-  res.json({ ...buildInsights(db), assistant: 'rules-v1', disclaimer: 'Read-only analysis. Nothing here changes billing, permissions or network configuration.' });
+  res.json({ ...buildInsights(db, req), assistant: 'rules-v1', disclaimer: 'Read-only analysis. Nothing here changes billing, permissions or network configuration.' });
 });
 
 router.post('/assistant/ask', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const question = String(req.body?.question || '').trim();
   if (question.length < 3 || question.length > 300) return res.status(400).json({ error: 'question must be 3-300 characters.' });
-  const insights = buildInsights(readDB());
+  const insights = buildInsights(readDB(), req);
   const topic = classifyQuestion(question);
   const replies = {
     revenue: `This month (${insights.revenue.month}) billed ${insights.revenue.billed}, collected ${insights.revenue.collected} (${insights.revenue.collectionRate}% collection rate), with ${insights.revenue.outstanding} outstanding overall.`,

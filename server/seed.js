@@ -224,7 +224,6 @@ function buildSeed() {
   }
 
   // ---------- sales leads ----------
-  const STAGES = ['new', 'contacted', 'survey', 'proposal', 'won', 'lost'];
   const SOURCES = ['Website', 'Facebook', 'Referral', 'Walk-in', 'Call Center', 'Field Canvass'];
   const leads = [];
   for (let i = 0; i < 18; i++) {

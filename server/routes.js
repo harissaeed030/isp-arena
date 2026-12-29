@@ -3,7 +3,7 @@ const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
 const jwt = require('jsonwebtoken');
 const {
-  signToken, authRequired, requireRole, setSessionCookies, clearSessionCookies,
+  signToken, authRequired, requireRole, requirePermission, setSessionCookies, clearSessionCookies,
   CSRF_COOKIE, CSRF_HEADER, JWT_SECRET,
 } = require('./middleware/auth');
 const mfa = require('./mfa');
@@ -29,6 +29,11 @@ function paginate(list, req) {
   return { items, total, page, limit, pages: Math.max(1, Math.ceil(total / limit)) };
 }
 function scoped(list, req) {
+  // Customer-role sessions only ever see records tied to their own subscriber id.
+  if (req.user.role === 'customer') {
+    const cid = req.user.customerId;
+    return cid ? list.filter((x) => x.customerId === cid) : [];
+  }
   const s = scopeFor(req.user, req);
   if (s.tenantId) return list.filter((x) => inScope(x, { tenantId: s.tenantId }));
   return list;
@@ -59,18 +64,58 @@ function canAccessTenant(req, rec) {
   if (!t) return true; // super admin browsing without a tenant filter
   return recordTenant(rec) === t;
 }
-function scopeStamp(req) {
-  return {
-    tenantId: userTenant(req) || DEFAULT_TENANT_ID,
-    branchId: req.user.branchId || req.body?.branchId || null,
-  };
+function scopeStamp(req, db) {
+  const tenantId = userTenant(req) || DEFAULT_TENANT_ID;
+  // A caller may only stamp a branch that exists inside their own tenant;
+  // anything else is dropped rather than trusted from the request body.
+  let branchId = req.user.branchId || req.body?.branchId || null;
+  if (branchId && db) {
+    const branch = (db.branches || []).find((b) => b.id === branchId);
+    if (!branch || (branch.tenantId || DEFAULT_TENANT_ID) !== tenantId) branchId = null;
+  }
+  return { tenantId, branchId };
 }
 function canAccessCustomer(req, customer) {
   if (!customer) return false;
   if (req.user.role === 'customer') return customer.id === req.user.customerId;
   return canAccessTenant(req, customer);
 }
+function publicCustomerRecord(customer) {
+  if (!customer) return customer;
+  const { pppoeSecretEnc, ...safe } = customer;
+  return { ...safe, pppoeConfigured: Boolean(pppoeSecretEnc) };
+}
+function customerForResponse(db, customerId, req) {
+  const customer = db.customers.find((c) => c.id === customerId);
+  return customer && canAccessCustomer(req, customer) ? publicCustomerRecord(customer) : null;
+}
+function publicUserRecord(user) {
+  if (!user) return user;
+  const { password, mfa, ...safe } = user;
+  return { ...safe, mfaEnabled: Boolean(mfa?.enabled) };
+}
+function userForResponse(db, userId, req) {
+  const user = db.users.find((u) => u.id === userId);
+  // Related staff payloads never include credentials, MFA material, or another
+  // tenant's staff record. Portal users do not receive staff directory data.
+  if (!user || req.user.role === 'customer' || !canAccessTenant(req, user)) return null;
+  return publicUserRecord(user);
+}
 function monthKey(offset = 0) { const d = new Date(); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 7); }
+
+// `billing.taxPercent` is the canonical generation setting. Older installs and
+// API clients may still write the top-level `taxRate`; keep both in sync and
+// expose one effective value to the UI.
+function configuredTaxRate(settings) {
+  const billing = settings?.billing;
+  const raw = billing && billing.taxPercent !== undefined ? billing.taxPercent : settings?.taxRate;
+  const value = Number(raw);
+  return Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+function settingsView(settings) {
+  const { integrations, ...safe } = settings || {};
+  return { ...safe, taxRate: configuredTaxRate(settings) };
+}
 function enrichCustomer(db, c) {
   const plan = db.plans.find((p) => p.id === c.planId);
   const sub = db.subscriptions.find((s) => s.customerId === c.id);
@@ -121,15 +166,22 @@ function issueSession(req, res, user, extra = {}) {
 }
 
 router.post('/auth/login', loginLimiter, loginEmailLimiter, (req, res) => {
-  const { email, password } = req.body || {};
-  if (!email || !password) return res.status(400).json({ error: 'Email and password required.' });
+  const rawEmail = req.body?.email;
+  const rawPassword = req.body?.password;
+  // Non-string bodies (numbers, objects, arrays) are a bad request, never a 500.
+  if (typeof rawEmail !== 'string' || typeof rawPassword !== 'string' || !rawEmail.trim() || !rawPassword) {
+    return res.status(400).json({ error: 'Email and password required.' });
+  }
+  const email = rawEmail.trim().toLowerCase();
   const db = readDB();
-  const user = db.users.find((u) => u.email.toLowerCase() === String(email).toLowerCase());
+  const user = db.users.find((u) => String(u.email || '').toLowerCase() === email);
   if (!user) {
-    bcrypt.compareSync(String(password), DUMMY_PASSWORD_HASH);
+    bcrypt.compareSync(rawPassword, DUMMY_PASSWORD_HASH);
     return res.status(401).json({ error: 'Invalid email or password.' });
   }
-  if (!bcrypt.compareSync(password, user.password)) return res.status(401).json({ error: 'Invalid email or password.' });
+  let passwordOk;
+  try { passwordOk = bcrypt.compareSync(rawPassword, user.password); } catch { passwordOk = false; }
+  if (!passwordOk) return res.status(401).json({ error: 'Invalid email or password.' });
   if (user.active === false) return res.status(403).json({ error: 'Account disabled. Contact admin.' });
   req.auditTenantId = user.tenantId || null; // audit the login under the real tenant
   if (user.mfa?.enabled) {
@@ -399,22 +451,26 @@ router.post('/auth/reset-password', passwordLimiter, (req, res) => {
 });
 
 // ---------- dashboard ----------
-router.get('/dashboard', authRequired, (req, res) => {
+router.get('/dashboard', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
   const db = readDB();
-  const activeCustomers = db.customers.filter((c) => c.status === 'active').length;
-  const totalCustomers = db.customers.length;
-  const mrr = db.customers.filter((c) => c.status === 'active').reduce((s, c) => {
+  // KPIs are scoped to the caller's tenant; the platform owner sees the platform
+  // (or a single tenant via ?tenantId=).
+  const scope = scopeFor(req.user, req);
+  const inT = (rec) => inScope(rec, scope);
+  const activeCustomers = db.customers.filter((c) => c.status === 'active' && inT(c)).length;
+  const totalCustomers = db.customers.filter(inT).length;
+  const mrr = db.customers.filter((c) => c.status === 'active' && inT(c)).reduce((s, c) => {
     const p = db.plans.find((x) => x.id === c.planId); return s + (p ? p.price : 0);
   }, 0);
   const thisMonth = monthKey(0);
-  const monthInvoices = db.invoices.filter((i) => i.month === thisMonth);
+  const monthInvoices = db.invoices.filter((i) => i.month === thisMonth && inT(i));
   const collected = monthInvoices.reduce((s, i) => s + (i.paidAmount || 0), 0);
   const billed = monthInvoices.reduce((s, i) => s + i.amount, 0);
-  const overdue = db.invoices.filter((i) => i.status === 'overdue');
+  const overdue = db.invoices.filter((i) => i.status === 'overdue' && inT(i));
   const overdueAmount = overdue.reduce((s, i) => s + (i.amount - (i.paidAmount || 0)), 0);
-  const openTickets = db.tickets.filter((t) => !['resolved', 'closed'].includes(t.status));
+  const openTickets = db.tickets.filter((t) => !['resolved', 'closed'].includes(t.status) && inT(t));
   const criticalTickets = openTickets.filter((t) => t.priority === 'critical').length;
-  const nodes = db.nodes;
+  const nodes = db.nodes.filter(inT);
   const avgUptime = nodes.length ? (nodes.reduce((s, n) => s + n.uptime, 0) / nodes.length) : 0;
   const totalCapacity = nodes.reduce((s, n) => s + n.capacity, 0);
   const totalUsed = nodes.reduce((s, n) => s + n.used, 0);
@@ -423,25 +479,25 @@ router.get('/dashboard', authRequired, (req, res) => {
   const revenueTrend = [];
   for (let m = 5; m >= 0; m--) {
     const key = monthKey(m);
-    const invs = db.invoices.filter((i) => i.month === key);
+    const invs = db.invoices.filter((i) => i.month === key && inT(i));
     revenueTrend.push({ month: key, billed: invs.reduce((s, i) => s + i.amount, 0), collected: invs.reduce((s, i) => s + (i.paidAmount || 0), 0), customers: new Set(invs.map((i) => i.customerId)).size });
   }
   // bandwidth by node
   const bandwidth = nodes.map((n) => ({ name: n.name.split('(')[0].trim(), used: n.used, capacity: n.capacity, pct: Math.round((n.used / n.capacity) * 100) }));
   // plan distribution
-  const planDist = db.plans.map((p) => ({ name: p.name, count: db.customers.filter((c) => c.planId === p.id && c.status === 'active').length, revenue: db.customers.filter((c) => c.planId === p.id && c.status === 'active').length * p.price })).filter((x) => x.count > 0);
+  const planDist = db.plans.map((p) => ({ name: p.name, count: db.customers.filter((c) => c.planId === p.id && c.status === 'active' && inT(c)).length, revenue: db.customers.filter((c) => c.planId === p.id && c.status === 'active' && inT(c)).length * p.price })).filter((x) => x.count > 0);
   // city distribution
   const cityMap = {};
-  db.customers.filter((c) => c.status === 'active').forEach((c) => { cityMap[c.city] = (cityMap[c.city] || 0) + 1; });
+  db.customers.filter((c) => c.status === 'active' && inT(c)).forEach((c) => { cityMap[c.city] = (cityMap[c.city] || 0) + 1; });
   const cityDist = Object.entries(cityMap).map(([city, count]) => ({ city, count })).sort((a, b) => b.count - a.count);
 
-  const recentInvoices = [...db.invoices].sort((a, b) => b.issueDate.localeCompare(a.issueDate)).slice(0, 8).map((i) => ({ ...i, customer: db.customers.find((c) => c.id === i.customerId) }));
-  const recentTickets = [...db.tickets].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6).map((t) => ({ ...t, customer: db.customers.find((c) => c.id === t.customerId) }));
+  const recentInvoices = db.invoices.filter(inT).sort((a, b) => b.issueDate.localeCompare(a.issueDate)).slice(0, 8).map((i) => ({ ...i, customer: customerForResponse(db, i.customerId, req) }));
+  const recentTickets = db.tickets.filter(inT).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 6).map((t) => ({ ...t, customer: customerForResponse(db, t.customerId, req) }));
   const outages = nodes.filter((n) => n.status !== 'online');
 
-  const leads = db.leads || [];
-  const inventory = db.inventory || [];
-  const monthExpenses = (db.expenses || []).filter((e) => e.month === thisMonth).reduce((s, e) => s + e.amount, 0);
+  const leads = (db.leads || []).filter(inT);
+  const inventory = scoped(db.inventory || [], req);
+  const monthExpenses = (db.expenses || []).filter((e) => e.month === thisMonth && inT(e)).reduce((s, e) => s + e.amount, 0);
   const pipelineValue = leads.filter((l) => !['won', 'lost'].includes(l.stage)).reduce((s, l) => s + (l.value || 0), 0);
 
   res.json({
@@ -478,7 +534,7 @@ router.get('/customers/:id', authRequired, (req, res) => {
   res.json({ customer: enrichCustomer(db, c), invoices, tickets, usage: usage || null, payments });
 });
 
-router.post('/customers', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.post('/customers', authRequired, requirePermission('customers.create'), (req, res) => {
   const b = req.body || {};
   if (!b.name || !b.email || !b.phone) return res.status(400).json({ error: 'Name, email and phone required.' });
   const created = updateDB((db) => {
@@ -487,11 +543,11 @@ router.post('/customers', authRequired, requireRole('admin', 'manager', 'support
       id, name: b.name, email: b.email, phone: b.phone, cnic: b.cnic || '', city: b.city || 'Karachi',
       area: b.area || '', address: b.address || '', status: b.status || 'pending',
       joinDate: new Date().toISOString().slice(0, 10), planId: b.planId || db.plans[0].id,
-      balance: 0, notes: b.notes || '', ...scopeStamp(req),
+      balance: 0, notes: b.notes || '', ...scopeStamp(req, db),
     };
     db.customers.push(cust);
-    db.subscriptions.push({ id: uid('sub'), customerId: id, planId: cust.planId, status: cust.status === 'active' ? 'active' : 'pending', installDate: cust.joinDate, routerModel: b.routerModel || 'TP-Link Archer C6', ipAddress: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0 });
-    db.usage.push({ id: uid('use'), customerId: id, weekly: [], totalDownload: 0, totalUpload: 0 });
+    db.subscriptions.push({ id: uid('sub'), customerId: id, planId: cust.planId, status: cust.status === 'active' ? 'active' : 'pending', installDate: cust.joinDate, routerModel: b.routerModel || 'TP-Link Archer C6', ipAddress: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0, tenantId: cust.tenantId, branchId: cust.branchId || null });
+    db.usage.push({ id: uid('use'), customerId: id, weekly: [], totalDownload: 0, totalUpload: 0, tenantId: cust.tenantId, branchId: cust.branchId || null });
     return cust;
   });
   res.status(201).json(created);
@@ -499,15 +555,9 @@ router.post('/customers', authRequired, requireRole('admin', 'manager', 'support
 
 const CUSTOMER_EDITABLE = ['name', 'email', 'phone', 'cnic', 'city', 'area', 'address', 'planId', 'status', 'notes', 'discountPercent', 'kycStatus'];
 
-// PPPoE ciphertext and other write-only fields never leave the API.
-function sanitizeCustomer(c) {
-  if (!c) return c;
-  const { pppoeSecretEnc, ...safe } = c;
-  return { ...safe, pppoeConfigured: Boolean(pppoeSecretEnc) };
-}
 const CUSTOMER_STATUSES = ['active', 'pending', 'suspended', 'churned'];
 
-router.put('/customers/:id', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.put('/customers/:id', authRequired, requirePermission('customers.update'), (req, res) => {
   // Authorize against the stored record before mutating anything.
   const before = readDB();
   const existing = before.customers.find((x) => x.id === req.params.id);
@@ -540,7 +590,7 @@ router.put('/customers/:id', authRequired, requireRole('admin', 'manager', 'supp
   res.json(updated);
 });
 
-router.delete('/customers/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.delete('/customers/:id', authRequired, requirePermission('customers.delete'), (req, res) => {
   const before = readDB();
   const existing = before.customers.find((x) => x.id === req.params.id);
   if (!existing || !canAccessCustomer(req, existing)) return res.status(404).json({ error: 'Customer not found.' });
@@ -573,29 +623,49 @@ router.delete('/customers/:id', authRequired, requireRole('admin', 'manager'), (
 // ---------- plans ----------
 router.get('/plans', authRequired, (req, res) => {
   const db = readDB();
-  const list = db.plans.map((p) => ({ ...p, subscribers: db.customers.filter((c) => c.planId === p.id && c.status === 'active').length }));
+  const visibleCustomers = scoped(db.customers, req);
+  const list = db.plans.map((p) => ({ ...p, subscribers: visibleCustomers.filter((c) => c.planId === p.id && c.status === 'active').length }));
   res.json(list);
 });
-router.post('/plans', authRequired, requireRole('admin', 'manager'), (req, res) => {
+const PLAN_EDITABLE = ['name', 'speed', 'upload', 'price', 'dataCap', 'type', 'features', 'active'];
+router.post('/plans', authRequired, requirePermission('plans.manage'), (req, res) => {
   const b = req.body || {};
   if (!b.name || !b.price) return res.status(400).json({ error: 'Name and price required.' });
+  const price = Number(b.price);
+  if (!Number.isFinite(price) || price < 0) return res.status(400).json({ error: 'price must be a non-negative number.' });
   const created = updateDB((db) => {
-    const plan = { id: uid('pln'), name: b.name, speed: Number(b.speed || 0), upload: Number(b.upload || 0), price: Number(b.price), dataCap: Number(b.dataCap ?? -1), type: b.type || 'home', features: Array.isArray(b.features) ? b.features : [], active: b.active !== false, subscribers: 0 };
+    const plan = { id: uid('pln'), name: b.name, speed: Number(b.speed || 0), upload: Number(b.upload || 0), price, dataCap: Number(b.dataCap ?? -1), type: b.type || 'home', features: Array.isArray(b.features) ? b.features : [], active: b.active !== false, subscribers: 0 };
     db.plans.push(plan);
     return plan;
   });
   res.status(201).json(created);
 });
-router.put('/plans/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.put('/plans/:id', authRequired, requirePermission('plans.manage'), (req, res) => {
+  const b = req.body || {};
+  if (b.price !== undefined && (!Number.isFinite(Number(b.price)) || Number(b.price) < 0)) {
+    return res.status(400).json({ error: 'price must be a non-negative number.' });
+  }
   const updated = updateDB((db) => {
     const p = db.plans.find((x) => x.id === req.params.id);
     if (!p) return null;
-    Object.assign(p, req.body || {}); delete p.id; return p;
+    // Allow-list only: the record id, subscriber counts and tenant stamps can
+    // never be rewritten through a plan update.
+    PLAN_EDITABLE.forEach((key) => { if (b[key] !== undefined) p[key] = key === 'price' ? Number(b.price) : b[key]; });
+    return p;
   });
   if (!updated) return res.status(404).json({ error: 'Plan not found.' });
   res.json(updated);
 });
-router.delete('/plans/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.delete('/plans/:id', authRequired, requirePermission('plans.manage'), (req, res) => {
+  const before = readDB();
+  const plan = before.plans.find((x) => x.id === req.params.id);
+  if (!plan) return res.status(404).json({ error: 'Plan not found.' });
+  // Guardrail: a plan still carrying active or suspended subscribers cannot be
+  // deleted — their planId references (and revenue reporting) would dangle.
+  const serviceBearing = before.customers.filter((c) => c.planId === plan.id && ['active', 'suspended'].includes(c.status)).length;
+  if (serviceBearing > 0) {
+    return res.status(409).json({ error: `Plan has ${serviceBearing} active/suspended subscriber(s). Move them to another plan first.`, subscribers: serviceBearing });
+  }
   const ok = updateDB((db) => {
     const idx = db.plans.findIndex((x) => x.id === req.params.id);
     if (idx === -1) return false;
@@ -608,27 +678,41 @@ router.delete('/plans/:id', authRequired, requireRole('admin', 'manager'), (req,
 // ---------- subscriptions ----------
 router.get('/subscriptions', authRequired, (req, res) => {
   const db = readDB();
-  let list = db.subscriptions.map((s) => ({ ...s, customer: db.customers.find((c) => c.id === s.customerId), plan: db.plans.find((p) => p.id === s.planId) }));
+  let list = scoped(db.subscriptions, req).map((s) => ({ ...s, customer: customerForResponse(db, s.customerId, req), plan: db.plans.find((p) => p.id === s.planId) }));
   if (req.query.status) list = list.filter((s) => s.status === req.query.status);
   res.json(paginate(list, req));
 });
 router.post('/subscriptions', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const b = req.body || {};
   if (!b.customerId || !b.planId) return res.status(400).json({ error: 'customerId and planId required.' });
+  const before = readDB();
+  const target = before.customers.find((x) => x.id === b.customerId);
+  if (!target || !canAccessCustomer(req, target)) return res.status(404).json({ error: 'Customer not found.' });
+  if (!before.plans.some((p) => p.id === b.planId)) return res.status(400).json({ error: 'Unknown plan.' });
   const created = updateDB((db) => {
-    const sub = { id: uid('sub'), customerId: b.customerId, planId: b.planId, status: b.status || 'pending', installDate: b.installDate || new Date().toISOString().slice(0, 10), routerModel: b.routerModel || 'TP-Link Archer C6', ipAddress: b.ipAddress || `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: b.ontSerial || `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0 };
-    db.subscriptions.push(sub);
     const c = db.customers.find((x) => x.id === b.customerId);
+    const sub = { id: uid('sub'), customerId: b.customerId, planId: b.planId, status: b.status || 'pending', installDate: b.installDate || new Date().toISOString().slice(0, 10), routerModel: b.routerModel || 'TP-Link Archer C6', ipAddress: b.ipAddress || `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: b.ontSerial || `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0, tenantId: recordTenant(c), branchId: c?.branchId || null };
+    db.subscriptions.push(sub);
     if (c) c.planId = b.planId;
     return sub;
   });
   res.status(201).json(created);
 });
+const SUBSCRIPTION_EDITABLE = ['planId', 'status', 'installDate', 'routerModel', 'ipAddress', 'ontSerial', 'bandwidthUsed'];
+const SUBSCRIPTION_STATUSES = ['active', 'suspended', 'pending', 'cancelled'];
 router.put('/subscriptions/:id', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+  const before = readDB();
+  const existing = before.subscriptions.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Subscription not found.' });
+  const b = req.body || {};
+  if (b.status !== undefined && !SUBSCRIPTION_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid subscription status.' });
+  if (b.planId !== undefined && !before.plans.some((p) => p.id === b.planId)) return res.status(400).json({ error: 'Unknown plan.' });
   const updated = updateDB((db) => {
     const s = db.subscriptions.find((x) => x.id === req.params.id);
-    if (!s) return null;
-    Object.assign(s, req.body || {}); delete s.id; return s;
+    if (!s || !canAccessTenant(req, s)) return null;
+    // Allow-list only: customerId, tenantId and branchId cannot be rewritten here.
+    SUBSCRIPTION_EDITABLE.forEach((key) => { if (b[key] !== undefined) s[key] = b[key]; });
+    return s;
   });
   if (!updated) return res.status(404).json({ error: 'Subscription not found.' });
   res.json(updated);
@@ -637,7 +721,7 @@ router.put('/subscriptions/:id', authRequired, requireRole('admin', 'manager', '
 // ---------- invoices & payments ----------
 router.get('/invoices', authRequired, (req, res) => {
   const db = readDB();
-  let list = scoped(db.invoices, req).map((i) => ({ ...i, customer: db.customers.find((c) => c.id === i.customerId), plan: db.plans.find((p) => p.id === i.planId) }));
+  let list = scoped(db.invoices, req).map((i) => ({ ...i, customer: customerForResponse(db, i.customerId, req), plan: db.plans.find((p) => p.id === i.planId) }));
   if (req.query.status) list = list.filter((i) => i.status === req.query.status);
   if (req.query.month) list = list.filter((i) => i.month === req.query.month);
   if (req.query.customerId) list = list.filter((i) => i.customerId === req.query.customerId);
@@ -649,6 +733,9 @@ router.get('/invoices', authRequired, (req, res) => {
 
 router.post('/invoices/generate', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const { month } = req.body || {};
+  if (month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(month))) {
+    return res.status(400).json({ error: 'month must be in YYYY-MM format.' });
+  }
   const targetMonth = month || monthKey(0);
   const result = updateDB((db) => {
     const active = db.customers.filter((c) => c.status === 'active' && canAccessTenant(req, c));
@@ -658,9 +745,8 @@ router.post('/invoices/generate', authRequired, requireRole('admin', 'manager'),
       if (exists) { skipped++; return; }
       const plan = db.plans.find((p) => p.id === c.planId);
       const price = plan ? plan.price : 0;
-      const billing = db.settings.billing || {};
       const discountPercent = Math.min(100, Math.max(0, Number(c.discountPercent) || 0));
-      const taxPercent = Math.max(0, Number(billing.taxPercent) || 0);
+      const taxPercent = configuredTaxRate(db.settings);
       const amount = Math.round(price * (1 - discountPercent / 100) * (1 + taxPercent / 100) * 100) / 100;
       db.invoices.push({
         id: uid('inv'), customerId: c.id, planId: c.planId, month: targetMonth,
@@ -679,9 +765,13 @@ router.post('/invoices/generate', authRequired, requireRole('admin', 'manager'),
 router.post('/invoices', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const b = req.body || {};
   if (!b.customerId) return res.status(400).json({ error: 'customerId required.' });
+  if (b.month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(b.month))) {
+    return res.status(400).json({ error: 'month must be in YYYY-MM format.' });
+  }
   const before = readDB();
   const target = before.customers.find((x) => x.id === b.customerId);
   if (!target || !canAccessCustomer(req, target)) return res.status(404).json({ error: 'Customer not found.' });
+  if (b.planId !== undefined && !before.plans.some((p) => p.id === b.planId)) return res.status(400).json({ error: 'Unknown plan.' });
   const amount = Number(b.amount);
   if (b.amount !== undefined && (!Number.isFinite(amount) || amount < 0)) {
     return res.status(400).json({ error: 'amount must be a positive number.' });
@@ -716,7 +806,7 @@ router.put('/invoices/:id/pay', authRequired, requireRole('admin', 'manager', 's
 
   const updated = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === req.params.id);
-    if (!inv) return null;
+    if (!inv || !canAccessTenant(req, inv)) return null;
     // Re-validate inside the write so a concurrent settle cannot be overpaid.
     const remaining = Math.round((inv.amount - (inv.paidAmount || 0)) * 100) / 100;
     if (remaining <= 0) return { conflict: 'paid' };
@@ -745,10 +835,23 @@ router.put('/invoices/:id', authRequired, requireRole('admin', 'manager'), (req,
   const b = req.body || {};
   if (b.status && !INVOICE_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid invoice status.' });
   if (b.amount !== undefined && (!Number.isFinite(Number(b.amount)) || Number(b.amount) < 0)) return res.status(400).json({ error: 'amount must be a positive number.' });
+  if (b.month !== undefined && !/^\d{4}-(0[1-9]|1[0-2])$/.test(String(b.month))) return res.status(400).json({ error: 'month must be in YYYY-MM format.' });
+
+  // Ledger consistency: invoice edits may never contradict recorded payments.
+  const paid = Number(existing.paidAmount || 0);
+  if (b.amount !== undefined && Number(b.amount) !== Number(existing.amount) && paid > 0) {
+    return res.status(400).json({ error: 'amount cannot change once payments exist. Refund or credit via a payment reversal instead.' });
+  }
+  if (b.status === 'paid' && paid < Number(existing.amount) - 0.009) {
+    return res.status(400).json({ error: 'Invoice cannot be marked paid without matching payments. Record a payment instead.' });
+  }
+  if (b.status && b.status !== 'paid' && paid >= Number(existing.amount) - 0.009) {
+    return res.status(400).json({ error: 'Invoice is fully settled; its status can no longer be changed.' });
+  }
 
   const updated = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === req.params.id);
-    if (!inv) return null;
+    if (!inv || !canAccessTenant(req, inv)) return null;
     INVOICE_EDITABLE.forEach((key) => {
       if (b[key] !== undefined) inv[key] = key === 'amount' ? Number(b[key]) : b[key];
     });
@@ -760,12 +863,12 @@ router.put('/invoices/:id', authRequired, requireRole('admin', 'manager'), (req,
 
 router.get('/payments', authRequired, (req, res) => {
   const db = readDB();
-  let list = scoped(db.payments, req).map((p) => ({ ...p, customer: db.customers.find((c) => c.id === p.customerId) }));
+  let list = scoped(db.payments, req).map((p) => ({ ...p, customer: customerForResponse(db, p.customerId, req) }));
   if (req.query.customerId) list = list.filter((p) => p.customerId === req.query.customerId);
   list.sort((a, b) => b.date.localeCompare(a.date));
   res.json(paginate(list, req));
 });
-router.post('/payments', paymentLimiter, authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.post('/payments', authRequired, requirePermission('billing.update'), paymentLimiter, (req, res) => {
   const b = req.body || {};
   if (!b.invoiceId || !b.amount) return res.status(400).json({ error: 'invoiceId and amount required.' });
   const idempotencyKey = idempotencyKeyOf(b);
@@ -779,6 +882,8 @@ router.post('/payments', paymentLimiter, authRequired, requireRole('admin', 'man
   if (idempotencyKey) {
     const prior = preCheck.payments.find((p) => p.idempotencyKey === idempotencyKey);
     if (prior && prior.invoiceId === b.invoiceId) return res.status(200).json({ ...prior, replayed: true });
+    // A key that already exists for a DIFFERENT invoice is a client bug: refuse it.
+    if (prior) return res.status(409).json({ error: 'idempotencyKey was already used for a different invoice.', code: 'IDEMPOTENCY_CONFLICT' });
   }
   const outstanding = Math.round((targetInvoice.amount - (targetInvoice.paidAmount || 0)) * 100) / 100;
   if (targetInvoice.status === 'paid' || outstanding <= 0) return res.status(409).json({ error: 'Invoice is already fully paid.' });
@@ -786,10 +891,11 @@ router.post('/payments', paymentLimiter, authRequired, requireRole('admin', 'man
 
   const created = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === b.invoiceId);
-    if (!inv) return { error: 'not_found' };
+    if (!inv || !canAccessTenant(req, inv)) return { error: 'not_found' };
     if (idempotencyKey) {
       const prior = db.payments.find((p) => p.idempotencyKey === idempotencyKey);
-      if (prior) return { replay: prior };
+      if (prior && prior.invoiceId === inv.id) return { replay: prior };
+      if (prior) return { error: 'key_conflict' };
     }
     const remaining = Math.round((inv.amount - (inv.paidAmount || 0)) * 100) / 100;
     if (remaining <= 0) return { error: 'paid' };
@@ -808,6 +914,7 @@ router.post('/payments', paymentLimiter, authRequired, requireRole('admin', 'man
   });
   if (created?.replay) return res.status(200).json({ ...created.replay, replayed: true });
   if (created?.error === 'not_found') return res.status(404).json({ error: 'Invoice not found.' });
+  if (created?.error === 'key_conflict') return res.status(409).json({ error: 'idempotencyKey was already used for a different invoice.', code: 'IDEMPOTENCY_CONFLICT' });
   if (created?.error === 'paid') return res.status(409).json({ error: 'Invoice is already fully paid.' });
   if (created?.error === 'overpay') return res.status(400).json({ error: `Payment exceeds the outstanding balance of ${created.remaining}.` });
   res.status(201).json(created);
@@ -816,7 +923,7 @@ router.post('/payments', paymentLimiter, authRequired, requireRole('admin', 'man
 // ---------- tickets ----------
 router.get('/tickets', authRequired, (req, res) => {
   const db = readDB();
-  let list = scoped(db.tickets, req).map((t) => ({ ...t, customer: db.customers.find((c) => c.id === t.customerId), assigneeUser: db.users.find((u) => u.id === t.assignee) }));
+  let list = scoped(db.tickets, req).map((t) => ({ ...t, customer: customerForResponse(db, t.customerId, req), assigneeUser: userForResponse(db, t.assignee, req) }));
   if (req.query.status) list = list.filter((t) => t.status === req.query.status);
   if (req.query.priority) list = list.filter((t) => t.priority === req.query.priority);
   if (req.query.customerId) list = list.filter((t) => t.customerId === req.query.customerId);
@@ -834,7 +941,7 @@ router.get('/tickets/:id', authRequired, (req, res) => {
     ? t.customerId === req.user.customerId
     : canAccessTenant(req, t) && (!customer || canAccessTenant(req, customer));
   if (!allowed) return res.status(404).json({ error: 'Ticket not found.' });
-  res.json({ ...t, customer });
+  res.json({ ...t, customer: customerForResponse(db, t.customerId, req) });
 });
 router.post('/tickets', authRequired, (req, res) => {
   const b = req.body || {};
@@ -847,6 +954,10 @@ router.post('/tickets', authRequired, (req, res) => {
   const before = readDB();
   const customer = before.customers.find((c) => c.id === customerId);
   if (!customer || !canAccessCustomer(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
+  if (b.assignee) {
+    const assignee = before.users.find((u) => u.id === b.assignee);
+    if (!assignee || !canAccessTenant(req, assignee)) return res.status(404).json({ error: 'Assignee not found.' });
+  }
   const created = updateDB((db) => {
     const priority = SLA_HOURS[b.priority] ? b.priority : 'medium';
     const sla = slaDueAt(priority);
@@ -873,7 +984,7 @@ function slaDueAt(priority, from = new Date()) {
 const TICKET_EDITABLE = ['subject', 'category', 'priority', 'status', 'assignee', 'description'];
 const TICKET_STATUSES = ['open', 'in-progress', 'pending', 'resolved', 'closed'];
 
-router.put('/tickets/:id', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
+router.put('/tickets/:id', authRequired, requirePermission('tickets.update'), (req, res) => {
   const before = readDB();
   const existing = before.tickets.find((x) => x.id === req.params.id);
   if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Ticket not found.' });
@@ -881,10 +992,14 @@ router.put('/tickets/:id', authRequired, requireRole('admin', 'manager', 'suppor
   const b = req.body || {};
   if (b.status && !TICKET_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid ticket status.' });
   if (b.priority && !['low', 'medium', 'high', 'urgent'].includes(b.priority)) return res.status(400).json({ error: 'Invalid priority.' });
+  if (b.assignee) {
+    const assignee = before.users.find((u) => u.id === b.assignee);
+    if (!assignee || !canAccessTenant(req, assignee)) return res.status(404).json({ error: 'Assignee not found.' });
+  }
 
   const updated = updateDB((db) => {
     const t = db.tickets.find((x) => x.id === req.params.id);
-    if (!t) return null;
+    if (!t || !canAccessTenant(req, t)) return null;
     TICKET_EDITABLE.forEach((key) => {
       if (b[key] !== undefined) t[key] = b[key];
     });
@@ -924,17 +1039,21 @@ router.post('/network/nodes', authRequired, requireRole('admin', 'manager'), (re
   const b = req.body || {};
   if (!b.name) return res.status(400).json({ error: 'name required.' });
   const created = updateDB((db) => {
-    const n = { id: uid('nod'), name: b.name, city: b.city || 'Karachi', type: b.type || 'POP', capacity: Number(b.capacity || 5), used: Number(b.used || 0), status: b.status || 'online', uptime: Number(b.uptime || 99.9), customers: Number(b.customers || 0), lastCheck: new Date().toISOString() };
+    const n = { id: uid('nod'), name: b.name, city: b.city || 'Karachi', type: b.type || 'POP', capacity: Number(b.capacity || 5), used: Number(b.used || 0), status: b.status || 'online', uptime: Number(b.uptime || 99.9), customers: Number(b.customers || 0), lastCheck: new Date().toISOString(), ...scopeStamp(req, db) };
     db.nodes.push(n);
     return n;
   });
   res.status(201).json(created);
 });
+const NODE_EDITABLE = ['name', 'city', 'type', 'capacity', 'used', 'status', 'uptime', 'customers'];
 router.put('/network/nodes/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const existing = readDB().nodes.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Node not found.' });
   const updated = updateDB((db) => {
     const n = db.nodes.find((x) => x.id === req.params.id);
-    if (!n) return null;
-    Object.assign(n, req.body || {}); delete n.id;
+    if (!n || !canAccessTenant(req, n)) return null;
+    // Allow-list only: the node id and tenant stamps cannot be rewritten here.
+    NODE_EDITABLE.forEach((key) => { if (req.body?.[key] !== undefined) n[key] = req.body[key]; });
     n.lastCheck = new Date().toISOString();
     return n;
   });
@@ -942,17 +1061,19 @@ router.put('/network/nodes/:id', authRequired, requireRole('admin', 'manager'), 
   res.json(updated);
 });
 router.delete('/network/nodes/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const existing = readDB().nodes.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Node not found.' });
   const ok = updateDB((db) => {
     const idx = db.nodes.findIndex((x) => x.id === req.params.id);
-    if (idx === -1) return false;
+    if (idx === -1 || !canAccessTenant(req, db.nodes[idx])) return false;
     db.nodes.splice(idx, 1); return true;
   });
   if (!ok) return res.status(404).json({ error: 'Node not found.' });
   res.json({ ok: true });
 });
-router.get('/network/stats', authRequired, (req, res) => {
+router.get('/network/stats', authRequired, requireRole('admin', 'manager', 'technician'), (req, res) => {
   const db = readDB();
-  const nodes = db.nodes;
+  const nodes = scoped(db.nodes, req);
   const totalCapacity = nodes.reduce((s, n) => s + n.capacity, 0);
   const totalUsed = nodes.reduce((s, n) => s + n.used, 0);
   res.json({
@@ -970,7 +1091,7 @@ router.get('/network/stats', authRequired, (req, res) => {
 // ---------- jobs ----------
 router.get('/jobs', authRequired, (req, res) => {
   const db = readDB();
-  let list = scoped(db.jobs, req).map((j) => ({ ...j, customer: db.customers.find((c) => c.id === j.customerId), technician: db.users.find((u) => u.id === j.technicianId) }));
+  let list = scoped(db.jobs, req).map((j) => ({ ...j, customer: customerForResponse(db, j.customerId, req), technician: userForResponse(db, j.technicianId, req) }));
   if (req.query.status) list = list.filter((j) => j.status === req.query.status);
   if (req.query.technicianId) list = list.filter((j) => j.technicianId === req.query.technicianId);
   list.sort((a, b) => a.date.localeCompare(b.date));
@@ -983,8 +1104,12 @@ router.post('/jobs', authRequired, requireRole('admin', 'manager', 'support'), (
     const customer = readDB().customers.find((c) => c.id === b.customerId);
     if (!customer || !canAccessCustomer(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
   }
+  if (b.technicianId) {
+    const technician = readDB().users.find((u) => u.id === b.technicianId);
+    if (!technician || !canAccessTenant(req, technician)) return res.status(404).json({ error: 'Technician not found.' });
+  }
   const created = updateDB((db) => {
-    const j = { id: uid('job'), title: b.title, customerId: b.customerId || null, technicianId: b.technicianId || null, type: b.type || 'installation', status: b.status || 'scheduled', date: b.date || new Date().toISOString().slice(0, 10), priority: b.priority || 'medium', notes: b.notes || '', ...scopeStamp(req) };
+    const j = { id: uid('job'), title: b.title, customerId: b.customerId || null, technicianId: b.technicianId || null, type: b.type || 'installation', status: b.status || 'scheduled', date: b.date || new Date().toISOString().slice(0, 10), priority: b.priority || 'medium', notes: b.notes || '', ...scopeStamp(req, db) };
     db.jobs.push(j);
     return j;
   });
@@ -999,9 +1124,17 @@ router.put('/jobs/:id', authRequired, requireRole('admin', 'manager', 'support',
   if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Job not found.' });
   const b = req.body || {};
   if (b.status && !JOB_STATUSES.includes(b.status)) return res.status(400).json({ error: 'Invalid job status.' });
+  if (b.customerId) {
+    const customer = before.customers.find((c) => c.id === b.customerId);
+    if (!customer || !canAccessCustomer(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
+  }
+  if (b.technicianId) {
+    const technician = before.users.find((u) => u.id === b.technicianId);
+    if (!technician || !canAccessTenant(req, technician)) return res.status(404).json({ error: 'Technician not found.' });
+  }
   const updated = updateDB((db) => {
     const j = db.jobs.find((x) => x.id === req.params.id);
-    if (!j) return null;
+    if (!j || !canAccessTenant(req, j)) return null;
     JOB_EDITABLE.forEach((key) => {
       if (b[key] !== undefined) j[key] = b[key];
     });
@@ -1025,15 +1158,19 @@ router.delete('/jobs/:id', authRequired, requireRole('admin', 'manager'), (req, 
 // ---------- reports ----------
 router.get('/reports', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
-  const active = db.customers.filter((c) => c.status === 'active');
+  // Reports aggregate the caller's tenant only; the platform owner sees the
+  // platform (or one tenant via ?tenantId=).
+  const scope = scopeFor(req.user, req);
+  const inT = (rec) => inScope(rec, scope);
+  const active = db.customers.filter((c) => c.status === 'active' && inT(c));
   const mrr = active.reduce((s, c) => { const p = db.plans.find((x) => x.id === c.planId); return s + (p ? p.price : 0); }, 0);
   const arpu = active.length ? Math.round(mrr / active.length) : 0;
-  const churned = db.customers.filter((c) => c.status === 'churned').length;
-  const churnRate = db.customers.length ? Math.round((churned / db.customers.length) * 1000) / 10 : 0;
+  const churned = db.customers.filter((c) => c.status === 'churned' && inT(c)).length;
+  const churnRate = db.customers.filter(inT).length ? Math.round((churned / db.customers.filter(inT).length) * 1000) / 10 : 0;
   const revenueByMonth = [];
   for (let m = 5; m >= 0; m--) {
     const key = monthKey(m);
-    const invs = db.invoices.filter((i) => i.month === key);
+    const invs = db.invoices.filter((i) => i.month === key && inT(i));
     revenueByMonth.push({ month: key, billed: invs.reduce((s, i) => s + i.amount, 0), collected: invs.reduce((s, i) => s + (i.paidAmount || 0), 0), overdue: invs.filter((i) => i.status === 'overdue').length });
   }
   const revenueByPlan = db.plans.map((p) => ({ plan: p.name, customers: active.filter((c) => c.planId === p.id).length, revenue: active.filter((c) => c.planId === p.id).length * p.price })).filter((x) => x.customers > 0).sort((a, b) => b.revenue - a.revenue);
@@ -1041,20 +1178,20 @@ router.get('/reports', authRequired, requireRole('admin', 'manager'), (req, res)
   active.forEach((c) => { const p = db.plans.find((x) => x.id === c.planId); revenueByCity[c.city] = (revenueByCity[c.city] || 0) + (p ? p.price : 0); });
   const cityRevenue = Object.entries(revenueByCity).map(([city, revenue]) => ({ city, revenue })).sort((a, b) => b.revenue - a.revenue);
   const paymentMethods = {};
-  db.payments.forEach((p) => { paymentMethods[p.method] = (paymentMethods[p.method] || 0) + p.amount; });
+  db.payments.filter(inT).forEach((p) => { paymentMethods[p.method] = (paymentMethods[p.method] || 0) + p.amount; });
   const ticketByStatus = {};
-  db.tickets.forEach((t) => { ticketByStatus[t.status] = (ticketByStatus[t.status] || 0) + 1; });
+  db.tickets.filter(inT).forEach((t) => { ticketByStatus[t.status] = (ticketByStatus[t.status] || 0) + 1; });
   const ticketByCategory = {};
-  db.tickets.forEach((t) => { ticketByCategory[t.category] = (ticketByCategory[t.category] || 0) + 1; });
-  const totalBilled = db.invoices.reduce((s, i) => s + i.amount, 0);
-  const totalCollected = db.invoices.reduce((s, i) => s + (i.paidAmount || 0), 0);
+  db.tickets.filter(inT).forEach((t) => { ticketByCategory[t.category] = (ticketByCategory[t.category] || 0) + 1; });
+  const totalBilled = db.invoices.filter(inT).reduce((s, i) => s + i.amount, 0);
+  const totalCollected = db.invoices.filter(inT).reduce((s, i) => s + (i.paidAmount || 0), 0);
 
   // ---- profit & loss ----
-  const expenses = db.expenses || [];
+  const expenses = (db.expenses || []).filter(inT);
   const pnl = [];
   for (let m = 5; m >= 0; m--) {
     const key = monthKey(m);
-    const collectedMonth = db.invoices.filter((i) => i.month === key).reduce((s, i) => s + (i.paidAmount || 0), 0);
+    const collectedMonth = db.invoices.filter((i) => i.month === key && inT(i)).reduce((s, i) => s + (i.paidAmount || 0), 0);
     const expenseMonth = expenses.filter((e) => e.month === key).reduce((s, e) => s + e.amount, 0);
     pnl.push({ month: key, revenue: collectedMonth, expenses: expenseMonth, profit: collectedMonth - expenseMonth });
   }
@@ -1067,7 +1204,7 @@ router.get('/reports', authRequired, requireRole('admin', 'manager'), (req, res)
   const totalExpenses = expenses.reduce((s, e) => s + e.amount, 0);
 
   // ---- sales pipeline ----
-  const leads = db.leads || [];
+  const leads = (db.leads || []).filter(inT);
   const pipeline = ['new', 'contacted', 'survey', 'proposal', 'won', 'lost'].map((stage) => ({
     stage,
     count: leads.filter((l) => l.stage === stage).length,
@@ -1085,7 +1222,7 @@ router.get('/reports', authRequired, requireRole('admin', 'manager'), (req, res)
     profitMargin: monthRevenue ? Math.round(((monthRevenue - monthExpenses) / monthRevenue) * 1000) / 10 : 0,
     totalExpenses, pipeline, conversionRate, leadsTotal: leads.length,
     inventory: (() => {
-      const items = db.inventory || [];
+      const items = scoped(db.inventory || [], req);
       return { skus: items.length, stockValue: items.reduce((s, i) => s + i.inStock * i.cost, 0), lowStock: items.filter((i) => i.inStock <= i.reorderLevel).length };
     })(),
     thisMonthKey,
@@ -1098,65 +1235,101 @@ router.get('/usage/:customerId', authRequired, (req, res) => {
   if (req.user.role === 'customer' && req.user.customerId !== req.params.customerId) return res.status(403).json({ error: 'Forbidden.' });
   const u = db.usage.find((x) => x.customerId === req.params.customerId);
   const c = db.customers.find((x) => x.id === req.params.customerId);
-  const plan = c ? db.plans.find((p) => p.id === c.planId) : null;
-  res.json({ usage: u || null, customer: c || null, plan });
+  // Staff can only read usage of customers inside their own tenant.
+  if (!c || !canAccessCustomer(req, c)) return res.status(404).json({ error: 'Usage not found.' });
+  const plan = db.plans.find((p) => p.id === c.planId);
+  res.json({ usage: u || null, customer: publicCustomerRecord(c), plan });
 });
-router.get('/usage', authRequired, (req, res) => {
+router.get('/usage', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
-  const list = db.usage.map((u) => ({ ...u, customer: db.customers.find((c) => c.id === u.customerId), plan: db.plans.find((p) => p.id === (db.customers.find((c) => c.id === u.customerId) || {}).planId) }));
+  const list = scoped(db.usage, req).map((u) => {
+    const customer = db.customers.find((c) => c.id === u.customerId);
+    return { ...u, customer: customerForResponse(db, u.customerId, req), plan: db.plans.find((p) => p.id === customer?.planId) };
+  });
   res.json(paginate(list, req));
 });
 
 // ---------- notifications ----------
-router.get('/notifications', authRequired, (req, res) => {
+router.get('/notifications', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
   const db = readDB();
-  res.json([...db.notifications].sort((a, b) => b.date.localeCompare(a.date)));
+  res.json(scoped(db.notifications || [], req).sort((a, b) => b.date.localeCompare(a.date)));
 });
 router.post('/notifications', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const b = req.body || {};
   const created = updateDB((db) => {
-    const n = { id: uid('ntf'), title: b.title || 'Notification', message: b.message || '', type: b.type || 'info', read: false, date: new Date().toISOString() };
+    const n = { id: uid('ntf'), title: b.title || 'Notification', message: b.message || '', type: b.type || 'info', read: false, date: new Date().toISOString(), ...scopeStamp(req, db) };
     db.notifications.push(n);
     return n;
   });
   res.status(201).json(created);
 });
-router.put('/notifications/:id/read', authRequired, (req, res) => {
-  updateDB((db) => { const n = db.notifications.find((x) => x.id === req.params.id); if (n) n.read = true; });
+router.put('/notifications/:id/read', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
+  const existing = readDB().notifications.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Notification not found.' });
+  updateDB((db) => {
+    const n = db.notifications.find((x) => x.id === req.params.id);
+    if (n && canAccessTenant(req, n)) n.read = true;
+  });
   res.json({ ok: true });
 });
-router.put('/notifications/read-all', authRequired, (req, res) => {
-  updateDB((db) => { db.notifications.forEach((n) => (n.read = true)); });
+router.put('/notifications/read-all', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
+  updateDB((db) => { db.notifications.forEach((n) => { if (canAccessTenant(req, n)) n.read = true; }); });
   res.json({ ok: true });
 });
-router.delete('/notifications/:id', authRequired, (req, res) => {
-  updateDB((db) => { db.notifications = db.notifications.filter((x) => x.id !== req.params.id); });
+router.delete('/notifications/:id', authRequired, requireRole('admin', 'manager', 'support', 'technician'), (req, res) => {
+  const existing = readDB().notifications.find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Notification not found.' });
+  updateDB((db) => {
+    db.notifications = db.notifications.filter((x) => x.id !== req.params.id || !canAccessTenant(req, x));
+  });
   res.json({ ok: true });
 });
 
 // ---------- users ----------
-router.get('/users', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.get('/users', authRequired, requirePermission('users.view'), (req, res) => {
   const db = readDB();
   // Tenant admins see their own staff only; super admins see the platform.
   const visible = scoped(db.users, req);
-  res.json(visible.map(({ password, ...u }) => u));
+  res.json(visible.map(publicUserRecord));
 });
 const ASSIGNABLE_ROLES = ['admin', 'manager', 'support', 'technician', 'customer'];
-router.post('/users', authRequired, requireRole('admin'), (req, res) => {
+const ROLE_RANK = { customer: 0, technician: 1, support: 2, manager: 3, admin: 4, super_admin: 5 };
+router.post('/users', authRequired, requirePermission('users.manage'), (req, res) => {
   const b = req.body || {};
   if (!b.name || !b.email || !b.password || !b.role) return res.status(400).json({ error: 'name, email, password, role required.' });
-  if (!ASSIGNABLE_ROLES.includes(b.role)) {
+  const assignableRoles = req.user.role === 'super_admin' ? [...ASSIGNABLE_ROLES, 'super_admin'] : ASSIGNABLE_ROLES;
+  if (!assignableRoles.includes(b.role)) {
     return res.status(403).json({ error: 'Only a platform owner can create super admins.' });
   }
+  if (req.user.role !== 'super_admin' && ROLE_RANK[b.role] >= ROLE_RANK[req.user.role]) {
+    return res.status(403).json({ error: 'You cannot create a staff member with an equal or higher role.' });
+  }
+  // Granular permission grants are a platform-owner power: a tenant admin cannot
+  // mint elevated staff (or elevated themselves) through the create/update paths.
+  if ((b.permissions !== undefined || b.deniedPermissions !== undefined) && req.user.role !== 'super_admin') {
+    return res.status(403).json({ error: 'Only the platform owner can assign granular permissions.' });
+  }
+  const before = readDB();
+  const tenantId = req.user.role === 'super_admin' ? (b.tenantId || req.user.tenantId || 'tnt_default') : (req.user.tenantId || 'tnt_default');
+  if (b.customerId) {
+    const customer = before.customers.find((c) => c.id === b.customerId);
+    if (!customer || (customer.tenantId || 'tnt_default') !== tenantId) return res.status(404).json({ error: 'Customer not found.' });
+  }
+  let branchId = b.branchId || req.user.branchId || null;
+  const branch = before.branches.find((x) => x.id === branchId);
+  if (branchId && (!branch || (branch.tenantId || 'tnt_default') !== tenantId)) {
+    if (b.branchId) return res.status(404).json({ error: 'Branch not found.' });
+    branchId = (before.branches.find((x) => (x.tenantId || 'tnt_default') === tenantId) || {}).id || null;
+  }
   const created = updateDB((db) => {
-    if (db.users.some((u) => u.email.toLowerCase() === b.email.toLowerCase())) return null;
+    if (db.users.some((u) => String(u.email || '').toLowerCase() === String(b.email).toLowerCase())) return null;
     const u = {
       id: uid('usr'), name: b.name, email: b.email, password: bcrypt.hashSync(b.password, 10), role: b.role,
       avatar: b.name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
       customerId: b.customerId || null, active: true, createdAt: new Date().toISOString().slice(0, 10),
       // A tenant admin can only create staff inside their own tenant.
-      tenantId: req.user.role === 'super_admin' ? (b.tenantId || req.user.tenantId || 'tnt_default') : (req.user.tenantId || 'tnt_default'),
-      branchId: b.branchId || req.user.branchId || 'brn_main',
+      tenantId,
+      branchId,
       permissions: Array.isArray(b.permissions) ? b.permissions : [],
       deniedPermissions: Array.isArray(b.deniedPermissions) ? b.deniedPermissions : [],
       tokenVersion: 0,
@@ -1168,35 +1341,60 @@ router.post('/users', authRequired, requireRole('admin'), (req, res) => {
   if (!created) return res.status(400).json({ error: 'Email already exists.' });
   res.status(201).json(created);
 });
-const USER_EDITABLE = ['name', 'email', 'avatar', 'active', 'branchId', 'permissions', 'deniedPermissions', 'customerId', 'notes'];
+const USER_EDITABLE = ['name', 'email', 'avatar', 'active', 'branchId', 'customerId', 'notes'];
 const USER_ADMIN_ONLY = ['role', 'tenantId'];
 
-router.put('/users/:id', authRequired, requireRole('admin'), (req, res) => {
+router.put('/users/:id', authRequired, requirePermission('users.manage'), (req, res) => {
   const before = readDB();
   const target = before.users.find((x) => x.id === req.params.id);
   if (!target) return res.status(404).json({ error: 'User not found.' });
   if (!canAccessTenant(req, target)) return res.status(404).json({ error: 'User not found.' });
 
   const b = req.body || {};
-  if (b.role !== undefined && !ASSIGNABLE_ROLES.includes(b.role)) {
+  const assignableRoles = req.user.role === 'super_admin' ? [...ASSIGNABLE_ROLES, 'super_admin'] : ASSIGNABLE_ROLES;
+  if (b.role !== undefined && !assignableRoles.includes(b.role)) {
     return res.status(403).json({ error: 'Only a platform owner can assign that role.' });
+  }
+  if (b.role !== undefined && req.user.role !== 'super_admin') {
+    if (req.params.id === req.user.id || ROLE_RANK[b.role] >= ROLE_RANK[req.user.role] || ROLE_RANK[target.role] >= ROLE_RANK[req.user.role]) {
+      return res.status(403).json({ error: 'You cannot change your own role or assign a role at/above your clearance.' });
+    }
   }
   if (b.tenantId !== undefined && b.tenantId !== target.tenantId && req.user.role !== 'super_admin') {
     return res.status(403).json({ error: 'Only a platform owner can move staff between tenants.' });
   }
+  const nextTenantId = b.tenantId || target.tenantId || 'tnt_default';
+  if (b.branchId) {
+    const branch = before.branches.find((x) => x.id === b.branchId);
+    if (!branch || (branch.tenantId || 'tnt_default') !== nextTenantId) return res.status(404).json({ error: 'Branch not found.' });
+  }
+  if (b.customerId) {
+    const customer = before.customers.find((c) => c.id === b.customerId);
+    if (!customer || (customer.tenantId || 'tnt_default') !== nextTenantId) return res.status(404).json({ error: 'Customer not found.' });
+  }
   if (b.tokenVersion !== undefined || b.password !== undefined) {
     return res.status(400).json({ error: 'tokenVersion and password cannot be set here. Use the reset-password flow.' });
+  }
+  // Only the platform owner can grant or revoke granular permissions; otherwise a
+  // tenant admin could self-grant '*' and reach every requirePermission route.
+  if ((b.permissions !== undefined || b.deniedPermissions !== undefined) && req.user.role !== 'super_admin') {
+    return res.status(403).json({ error: 'Only the platform owner can assign granular permissions.' });
   }
 
   const updated = updateDB((db) => {
     const u = db.users.find((x) => x.id === req.params.id);
-    if (!u) return null;
+    if (!u || !canAccessTenant(req, u)) return null;
+    if (b.tenantId !== undefined && b.tenantId !== u.tenantId && b.branchId === undefined) u.branchId = null;
     for (const key of USER_EDITABLE) if (b[key] !== undefined) u[key] = b[key];
     for (const key of USER_ADMIN_ONLY) {
       if (b[key] === undefined) continue;
       if (req.user.role !== 'super_admin' && key === 'tenantId') continue;
+      if (key === 'tenantId' && b.tenantId !== u.tenantId && b.branchId === undefined) continue;
       u[key] = b[key];
     }
+    // Reached only by the platform owner (validated above).
+    if (b.permissions !== undefined) u.permissions = Array.isArray(b.permissions) ? b.permissions : [];
+    if (b.deniedPermissions !== undefined) u.deniedPermissions = Array.isArray(b.deniedPermissions) ? b.deniedPermissions : [];
     const { password: _p, ...safe } = u;
     return safe;
   });
@@ -1205,13 +1403,50 @@ router.put('/users/:id', authRequired, requireRole('admin'), (req, res) => {
 });
 
 // ---------- settings ----------
-router.get('/settings', authRequired, (req, res) => {
+// Company/billing settings are staff configuration; the customer portal never
+// reads them. Integration credentials live exclusively behind /api/integrations,
+// which masks secrets — they are not reachable through these handlers.
+router.get('/settings', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
-  res.json(db.settings);
+  res.json(settingsView(db.settings));
 });
-router.put('/settings', authRequired, requireRole('admin', 'manager'), (req, res) => {
-  const updated = updateDB((db) => { Object.assign(db.settings, req.body || {}); return db.settings; });
-  res.json(updated);
+const SETTINGS_EDITABLE = ['companyName', 'tagline', 'currency', 'taxRate', 'billingDay', 'supportEmail', 'supportPhone', 'address', 'maintenanceMode', 'billing', 'ai', 'events', 'workflows', 'security'];
+router.put('/settings', authRequired, requirePermission('settings.manage'), (req, res) => {
+  const b = req.body || {};
+  if (b.integrations !== undefined) {
+    return res.status(400).json({ error: 'integrations must be managed through the /api/integrations endpoints.' });
+  }
+  if (b.billing !== undefined && (!b.billing || typeof b.billing !== 'object' || Array.isArray(b.billing))) {
+    return res.status(400).json({ error: 'billing must be an object.' });
+  }
+  for (const [field, value] of [['taxRate', b.taxRate], ['billing.taxPercent', b.billing?.taxPercent]]) {
+    if (value === undefined) continue;
+    const numeric = Number(value);
+    if (value === null || typeof value === 'boolean' || typeof value === 'object' || !Number.isFinite(numeric) || numeric < 0) {
+      return res.status(400).json({ error: `${field} must be a non-negative number.` });
+    }
+  }
+  const updated = updateDB((db) => {
+    // Allow-list: unknown keys (id, tenants, auditLog, ...) cannot be injected.
+    for (const key of SETTINGS_EDITABLE) {
+      if (key === 'billing' || key === 'taxRate') continue;
+      if (b[key] !== undefined) db.settings[key] = b[key];
+    }
+    if (b.billing !== undefined) {
+      // Merge so a tax-only update does not erase late-fee configuration.
+      db.settings.billing = { ...(db.settings.billing || {}), ...b.billing };
+    }
+    if (b.taxRate !== undefined) db.settings.taxRate = b.taxRate;
+    if (b.billing?.taxPercent !== undefined) {
+      // The canonical billing value wins if a client sends conflicting fields.
+      db.settings.taxRate = db.settings.billing.taxPercent;
+    } else if (b.taxRate !== undefined) {
+      // Backwards compatibility for clients that still use the old field.
+      db.settings.billing = { ...(db.settings.billing || {}), taxPercent: b.taxRate };
+    }
+    return db.settings;
+  });
+  res.json(settingsView(updated));
 });
 
 // ---------- customer portal ----------
@@ -1234,14 +1469,16 @@ router.post('/portal/pay', authRequired, (req, res) => {
   const updated = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === invoiceId && x.customerId === req.user.customerId);
     if (!inv) return null;
-    const pay = inv.amount - (inv.paidAmount || 0);
+    const due = Math.round((inv.amount - (inv.paidAmount || 0)) * 100) / 100;
+    if (inv.status === 'paid' || due <= 0) return { error: 'paid' };
     inv.paidAmount = inv.amount;
     inv.status = 'paid';
     inv.method = method || 'JazzCash';
-    db.payments.push({ id: uid('pay'), invoiceId: inv.id, customerId: inv.customerId, amount: pay, method: inv.method, date: new Date().toISOString().slice(0, 10), reference: `TXN${Math.floor(Math.random() * 900000 + 100000)}` });
+    db.payments.push({ id: uid('pay'), invoiceId: inv.id, customerId: inv.customerId, amount: due, method: inv.method, date: new Date().toISOString().slice(0, 10), reference: `TXN${Math.floor(Math.random() * 900000 + 100000)}` });
     return inv;
   });
   if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
+  if (updated.error === 'paid') return res.status(409).json({ error: 'Invoice is already fully paid.' });
   const reactivation = suspender.maybeReactivateAfterPayment(updated.customerId, req.user.email);
   res.json({ ...updated, autoReactivated: Boolean(reactivation.reactivated) });
 });
@@ -1277,17 +1514,36 @@ router.put('/auth/profile', authRequired, (req, res) => {
 
 router.post('/auth/change-password', authRequired, (req, res) => {
   const { currentPassword, newPassword } = req.body || {};
-  if (!currentPassword || !newPassword) return res.status(400).json({ error: 'Current and new password required.' });
-  if (String(newPassword).length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters.' });
+  if (typeof currentPassword !== 'string' || typeof newPassword !== 'string' || !currentPassword || !newPassword) {
+    return res.status(400).json({ error: 'Current and new password required.' });
+  }
+  if (newPassword.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters.' });
   const db = readDB();
   const user = db.users.find((u) => u.id === req.user.id);
-  if (!user || !bcrypt.compareSync(currentPassword, user.password)) return res.status(400).json({ error: 'Current password is incorrect.' });
-  updateDB((d) => { const u = d.users.find((x) => x.id === req.user.id); u.password = bcrypt.hashSync(newPassword, 10); });
+  let passwordOk;
+  try {
+    passwordOk = Boolean(user) && bcrypt.compareSync(currentPassword, user.password);
+  } catch {
+    // A malformed stored hash or non-string input must not become a 500.
+    passwordOk = false;
+  }
+  if (!passwordOk) return res.status(400).json({ error: 'Current password is incorrect.' });
+
+  let passwordHash;
+  try {
+    passwordHash = bcrypt.hashSync(newPassword, 10);
+  } catch {
+    return res.status(400).json({ error: 'New password could not be processed.' });
+  }
+  updateDB((d) => {
+    const u = d.users.find((x) => x.id === req.user.id);
+    if (u) u.password = passwordHash;
+  });
   res.json({ ok: true });
 });
 
 // ---------- bulk customer actions ----------
-router.post('/customers/bulk', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.post('/customers/bulk', authRequired, requirePermission('customers.delete'), (req, res) => {
   const { ids, action } = req.body || {};
   if (!Array.isArray(ids) || ids.length === 0) return res.status(400).json({ error: 'ids array required.' });
   if (!['activate', 'suspend', 'delete', 'invoice'].includes(action)) return res.status(400).json({ error: 'Unknown bulk action.' });
@@ -1328,17 +1584,28 @@ router.get('/invoices/:id', authRequired, (req, res) => {
   if (!inv) return res.status(404).json({ error: 'Invoice not found.' });
   if (req.user.role === 'customer' && inv.customerId !== req.user.customerId) return res.status(404).json({ error: 'Invoice not found.' });
   if (req.user.role !== 'customer' && !canAccessTenant(req, inv)) return res.status(404).json({ error: 'Invoice not found.' });
+  // Invoice printing needs only public company fields; integration/governance
+  // settings must never ride along on an invoice response.
+  const s = db.settings || {};
+  const publicSettings = {
+    companyName: s.companyName, tagline: s.tagline, currency: s.currency,
+    // Generated invoices retain their issuance tax rate; older rows fall back
+    // to the currently configured effective rate.
+    taxRate: inv.taxPercent != null ? inv.taxPercent : configuredTaxRate(s),
+    billingDay: s.billingDay, supportEmail: s.supportEmail,
+    supportPhone: s.supportPhone, address: s.address,
+  };
   res.json({
     invoice: inv,
-    customer: db.customers.find((c) => c.id === inv.customerId),
+    customer: customerForResponse(db, inv.customerId, req),
     plan: db.plans.find((p) => p.id === inv.planId),
-    subscription: db.subscriptions.find((s) => s.customerId === inv.customerId),
+    subscription: db.subscriptions.find((s2) => s2.customerId === inv.customerId),
     payments: db.payments.filter((p) => p.invoiceId === inv.id),
-    settings: db.settings,
+    settings: publicSettings,
   });
 });
 
-router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 'support'), async (req, res) => {
+router.post('/invoices/remind', authRequired, requirePermission('billing.update'), async (req, res) => {
   const { ids, channel = 'sms' } = req.body || {};
   const db = readDB();
   const smtp = db.settings?.integrations?.smtp;
@@ -1420,6 +1687,7 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
       d.reminders.push({
         id: uid('rmd'), invoiceId: inv.id, customerId: inv.customerId, channel,
         amount: due, sentAt: new Date().toISOString(), sentBy: req.user.id,
+        tenantId: recordTenant(inv), branchId: inv.branchId || null,
         // `logged` means the reminder is recorded internally; only email can claim delivery.
         delivery: outcomes.get(inv.id) || (channel === 'email' ? 'email-not-attempted' : 'logged'),
         message: `Dear ${customer?.name || 'customer'}, your invoice ${inv.id} of Rs ${due} is overdue. Please pay to avoid disconnection.`,
@@ -1436,6 +1704,7 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
             ? `${via} delivery failed for invoice ${inv.id} (${inv.month}) — see reminder log.`
             : `${via} reminder for invoice ${inv.id} (${inv.month}).`,
           type: 'billing', read: false, date: new Date().toISOString(),
+          tenantId: recordTenant(inv), branchId: inv.branchId || null,
         });
       }
       logged += 1;
@@ -1446,25 +1715,27 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
   res.json({ ...result, email: emailResult, channelDelivery: channelResult });
 });
 
-router.get('/reminders', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.get('/reminders', authRequired, requirePermission('billing.view'), (req, res) => {
   const db = readDB();
-  const list = (db.reminders || []).map((r) => ({ ...r, customer: db.customers.find((c) => c.id === r.customerId) })).reverse();
+  const list = scoped(db.reminders || [], req)
+    .map((r) => ({ ...r, customer: customerForResponse(db, r.customerId, req) }))
+    .reverse();
   res.json(paginate(list, req));
 });
 
 // ---------- inventory ----------
-router.get('/inventory', authRequired, (req, res) => {
+router.get('/inventory', authRequired, requirePermission('inventory.view'), (req, res) => {
   const db = readDB();
-  let list = db.inventory || [];
+  let list = scoped(db.inventory || [], req);
   if (req.query.category) list = list.filter((i) => i.category === req.query.category);
   const q = (req.query.q || '').toLowerCase();
   if (q) list = list.filter((i) => i.name.toLowerCase().includes(q) || i.sku.toLowerCase().includes(q));
   res.json(paginate(list, { query: { ...req.query, limit: req.query.limit || '50' } }));
 });
 
-router.get('/inventory/stats', authRequired, (req, res) => {
+router.get('/inventory/stats', authRequired, requirePermission('inventory.view'), (req, res) => {
   const db = readDB();
-  const items = db.inventory || [];
+  const items = scoped(db.inventory || [], req);
   const stockValue = items.reduce((s, i) => s + i.inStock * i.cost, 0);
   const totalValue = items.reduce((s, i) => s + i.total * i.cost, 0);
   const lowStock = items.filter((i) => i.inStock <= i.reorderLevel).length;
@@ -1492,7 +1763,7 @@ router.post('/inventory', authRequired, requireRole('admin', 'manager'), (req, r
       total, assigned: 0, inStock: total, cost: Number(b.cost || 0),
       location: b.location || 'Central Warehouse Karachi', supplier: b.supplier || '',
       reorderLevel: Number(b.reorderLevel || 5), updatedAt: new Date().toISOString().slice(0, 10),
-      ...scopeStamp(req),
+      ...scopeStamp(req, db),
     };
     db.inventory.push(item);
     return item;
@@ -1500,46 +1771,62 @@ router.post('/inventory', authRequired, requireRole('admin', 'manager'), (req, r
   res.status(201).json(created);
 });
 
+const INVENTORY_EDITABLE = ['name', 'category', 'sku', 'cost', 'location', 'supplier', 'reorderLevel'];
 router.put('/inventory/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const b = req.body || {};
+  const existing = (readDB().inventory || []).find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Item not found.' });
+  for (const key of ['cost', 'reorderLevel', 'total', 'assigned']) {
+    if (b[key] !== undefined && (!Number.isFinite(Number(b[key])) || Number(b[key]) < 0)) return res.status(400).json({ error: `${key} must be a non-negative number.` });
+  }
   const updated = updateDB((db) => {
     const item = (db.inventory || []).find((x) => x.id === req.params.id);
-    if (!item) return null;
-    const { total, assigned } = req.body || {};
-    Object.assign(item, req.body || {});
+    if (!item || !canAccessTenant(req, item)) return null;
+    // Allow-list only: the item id and tenant stamps cannot be rewritten here.
+    INVENTORY_EDITABLE.forEach((key) => { if (b[key] !== undefined) item[key] = b[key]; });
+    const { total, assigned } = b;
     if (total !== undefined) item.total = Number(total);
     if (assigned !== undefined) item.assigned = Number(assigned);
     item.inStock = Math.max(0, Number(item.total) - Number(item.assigned || 0));
     item.updatedAt = new Date().toISOString().slice(0, 10);
-    delete item.id;
     return item;
   });
   if (!updated) return res.status(404).json({ error: 'Item not found.' });
   res.json(updated);
 });
 
-router.post('/inventory/:id/assign', authRequired, requireRole('admin', 'manager', 'technician'), (req, res) => {
+router.post('/inventory/:id/assign', authRequired, requirePermission('inventory.manage'), (req, res) => {
   const { customerId, quantity = 1 } = req.body || {};
+  const before = readDB();
+  const existingItem = (before.inventory || []).find((x) => x.id === req.params.id);
+  const existingCustomer = before.customers.find((c) => c.id === customerId);
+  if (!existingItem || !canAccessTenant(req, existingItem)) return res.status(404).json({ error: 'Item not found.' });
+  if (!existingCustomer || !canAccessCustomer(req, existingCustomer)) return res.status(404).json({ error: 'Customer not found.' });
+  const qty = Number(quantity);
+  if (!Number.isInteger(qty) || qty < 1) return res.status(400).json({ error: 'quantity must be a positive integer.' });
+
   const result = updateDB((db) => {
     const item = (db.inventory || []).find((x) => x.id === req.params.id);
-    if (!item) return { error: 'Item not found.' };
     const customer = db.customers.find((c) => c.id === customerId);
-    if (!customer) return { error: 'Customer not found.' };
-    const qty = Math.max(1, Number(quantity));
-    if (item.inStock < qty) return { error: `Only ${item.inStock} unit(s) in stock.` };
-    item.assigned += qty;
-    item.inStock -= qty;
+    if (!item || !canAccessTenant(req, item)) return { error: 'Item not found.', status: 404 };
+    if (!customer || !canAccessCustomer(req, customer)) return { error: 'Customer not found.', status: 404 };
+    if (Number(item.inStock) < qty) return { error: `Only ${item.inStock} unit(s) in stock.`, status: 400 };
+    item.assigned = Number(item.assigned || 0) + qty;
+    item.inStock = Number(item.inStock) - qty;
     item.updatedAt = new Date().toISOString().slice(0, 10);
     customer.notes = `${customer.notes || ''}${customer.notes ? ' | ' : ''}Assigned ${qty}× ${item.name} on ${new Date().toISOString().slice(0, 10)}`.trim();
     return { item, customerId };
   });
-  if (result.error) return res.status(400).json({ error: result.error });
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
   res.json(result.item);
 });
 
 router.delete('/inventory/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const existing = (readDB().inventory || []).find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Item not found.' });
   const ok = updateDB((db) => {
     const before = (db.inventory || []).length;
-    db.inventory = (db.inventory || []).filter((x) => x.id !== req.params.id);
+    db.inventory = (db.inventory || []).filter((x) => x.id !== req.params.id || !canAccessTenant(req, x));
     return db.inventory.length < before;
   });
   if (!ok) return res.status(404).json({ error: 'Item not found.' });
@@ -1547,9 +1834,9 @@ router.delete('/inventory/:id', authRequired, requireRole('admin', 'manager'), (
 });
 
 // ---------- sales leads ----------
-router.get('/leads', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.get('/leads', authRequired, requirePermission('leads.view'), (req, res) => {
   const db = readDB();
-  let list = (db.leads || []).map((l) => ({ ...l, plan: db.plans.find((p) => p.id === l.planId) }));
+  let list = scoped(db.leads || [], req).map((l) => ({ ...l, plan: db.plans.find((p) => p.id === l.planId) }));
   if (req.query.stage) list = list.filter((l) => l.stage === req.query.stage);
   const q = (req.query.q || '').toLowerCase();
   if (q) list = list.filter((l) => l.name.toLowerCase().includes(q) || l.phone.includes(q));
@@ -1557,17 +1844,26 @@ router.get('/leads', authRequired, requireRole('admin', 'manager', 'support'), (
   res.json(paginate(list, req));
 });
 
-router.post('/leads', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.post('/leads', authRequired, requirePermission('leads.manage'), (req, res) => {
   const b = req.body || {};
   if (!b.name || !b.phone) return res.status(400).json({ error: 'name and phone required.' });
+  const before = readDB();
+  if (b.planId !== undefined && b.planId !== null && !before.plans.some((p) => p.id === b.planId)) {
+    return res.status(400).json({ error: 'Unknown plan.' });
+  }
+  if (b.owner && !before.users.some((u) => u.id === b.owner && canAccessTenant(req, u))) {
+    return res.status(404).json({ error: 'Owner not found.' });
+  }
+  const value = Number(b.value || 0);
+  if (!Number.isFinite(value) || value < 0) return res.status(400).json({ error: 'value must be a non-negative number.' });
   const created = updateDB((db) => {
     db.leads = db.leads || [];
     const lead = {
       id: uid('led'), name: b.name, phone: b.phone, email: b.email || '', city: b.city || 'Karachi',
       area: b.area || '', address: b.address || '', source: b.source || 'Website', stage: b.stage || 'new',
-      planId: b.planId || db.plans[0].id, value: Number(b.value || 0), owner: b.owner || req.user.id,
+      planId: b.planId || db.plans[0]?.id || null, value, owner: b.owner || req.user.id,
       notes: b.notes || '', createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10),
-      ...scopeStamp(req),
+      ...scopeStamp(req, db),
     };
     db.leads.push(lead);
     return lead;
@@ -1575,11 +1871,20 @@ router.post('/leads', authRequired, requireRole('admin', 'manager', 'support'), 
   res.status(201).json(created);
 });
 
-router.put('/leads/:id', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+const LEAD_EDITABLE = ['name', 'phone', 'email', 'city', 'area', 'address', 'source', 'stage', 'planId', 'value', 'owner', 'notes'];
+router.put('/leads/:id', authRequired, requirePermission('leads.manage'), (req, res) => {
+  const b = req.body || {};
+  const before = readDB();
+  const existing = (before.leads || []).find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Lead not found.' });
+  if (b.planId !== undefined && b.planId !== null && !before.plans.some((p) => p.id === b.planId)) return res.status(400).json({ error: 'Unknown plan.' });
+  if (b.value !== undefined && (!Number.isFinite(Number(b.value)) || Number(b.value) < 0)) return res.status(400).json({ error: 'value must be a non-negative number.' });
+  if (b.owner && !before.users.some((u) => u.id === b.owner && canAccessTenant(req, u))) return res.status(404).json({ error: 'Owner not found.' });
   const updated = updateDB((db) => {
     const l = (db.leads || []).find((x) => x.id === req.params.id);
-    if (!l) return null;
-    Object.assign(l, req.body || {}); delete l.id;
+    if (!l || !canAccessTenant(req, l)) return null;
+    // Allow-list only: the lead id and tenant stamps cannot be rewritten here.
+    LEAD_EDITABLE.forEach((key) => { if (b[key] !== undefined) l[key] = b[key]; });
     l.updatedAt = new Date().toISOString().slice(0, 10);
     return l;
   });
@@ -1588,19 +1893,23 @@ router.put('/leads/:id', authRequired, requireRole('admin', 'manager', 'support'
 });
 
 router.delete('/leads/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const existing = (readDB().leads || []).find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Lead not found.' });
   const ok = updateDB((db) => {
     const before = (db.leads || []).length;
-    db.leads = (db.leads || []).filter((x) => x.id !== req.params.id);
+    db.leads = (db.leads || []).filter((x) => x.id !== req.params.id || !canAccessTenant(req, x));
     return db.leads.length < before;
   });
   if (!ok) return res.status(404).json({ error: 'Lead not found.' });
   res.json({ ok: true });
 });
 
-router.post('/leads/:id/convert', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.post('/leads/:id/convert', authRequired, requirePermission('leads.convert'), (req, res) => {
+  const existing = (readDB().leads || []).find((x) => x.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Lead not found.' });
   const result = updateDB((db) => {
     const lead = (db.leads || []).find((x) => x.id === req.params.id);
-    if (!lead) return { error: 'Lead not found.' };
+    if (!lead || !canAccessTenant(req, lead)) return { error: 'Lead not found.', status: 404 };
     if (lead.convertedCustomerId) return { error: 'Lead already converted.' };
     const id = `cus_${String(db.customers.length + 1).padStart(4, '0')}_${Date.now().toString(36).slice(-3)}`;
     const customer = {
@@ -1612,45 +1921,49 @@ router.post('/leads/:id/convert', authRequired, requireRole('admin', 'manager', 
     };
     db.customers.push(customer);
     db.subscriptions = db.subscriptions || [];
-    db.subscriptions.push({ id: uid('sub'), customerId: id, planId: lead.planId, status: 'pending', installDate: customer.joinDate, routerModel: 'TP-Link Archer C6', ipAddress: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0 });
+    db.subscriptions.push({ id: uid('sub'), customerId: id, planId: lead.planId, status: 'pending', installDate: customer.joinDate, routerModel: 'TP-Link Archer C6', ipAddress: `10.0.${Math.floor(Math.random() * 255)}.${Math.floor(Math.random() * 250) + 2}`, ontSerial: `ONT${Math.floor(Math.random() * 900000 + 100000)}`, bandwidthUsed: 0, tenantId: recordTenant(lead), branchId: lead.branchId || null });
     db.usage = db.usage || [];
-    db.usage.push({ id: uid('use'), customerId: id, weekly: [], totalDownload: 0, totalUpload: 0 });
+    db.usage.push({ id: uid('use'), customerId: id, weekly: [], totalDownload: 0, totalUpload: 0, tenantId: recordTenant(lead), branchId: lead.branchId || null });
     lead.stage = 'won';
     lead.convertedCustomerId = id;
     lead.updatedAt = new Date().toISOString().slice(0, 10);
     return { lead, customer };
   });
-  if (result.error) return res.status(400).json({ error: result.error });
+  if (result.error) return res.status(result.status || 400).json({ error: result.error });
   res.status(201).json(result);
 });
 
 // ---------- expenses ----------
-router.get('/expenses', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.get('/expenses', authRequired, requirePermission('finance.view'), (req, res) => {
   const db = readDB();
-  let list = [...(db.expenses || [])];
+  let list = scoped(db.expenses || [], req);
   if (req.query.month) list = list.filter((e) => e.month === req.query.month);
   if (req.query.category) list = list.filter((e) => e.category === req.query.category);
   list.sort((a, b) => b.date.localeCompare(a.date));
   res.json(paginate(list, req));
 });
 
-router.post('/expenses', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.post('/expenses', authRequired, requirePermission('finance.manage'), (req, res) => {
   const b = req.body || {};
   if (!b.category || !b.amount) return res.status(400).json({ error: 'category and amount required.' });
+  const amount = Number(b.amount);
+  if (!Number.isFinite(amount) || amount < 0) return res.status(400).json({ error: 'amount must be a non-negative number.' });
   const created = updateDB((db) => {
     db.expenses = db.expenses || [];
     const date = b.date || new Date().toISOString().slice(0, 10);
-    const exp = { id: uid('exp'), category: b.category, description: b.description || '', amount: Number(b.amount), date, month: date.slice(0, 7), method: b.method || 'Bank Transfer', vendor: b.vendor || '', createdBy: req.user.id, ...scopeStamp(req) };
+    const exp = { id: uid('exp'), category: b.category, description: b.description || '', amount, date, month: date.slice(0, 7), method: b.method || 'Bank Transfer', vendor: b.vendor || '', createdBy: req.user.id, ...scopeStamp(req, db) };
     db.expenses.push(exp);
     return exp;
   });
   res.status(201).json(created);
 });
 
-router.delete('/expenses/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.delete('/expenses/:id', authRequired, requirePermission('finance.manage'), (req, res) => {
+  const existing = (readDB().expenses || []).find((e) => e.id === req.params.id);
+  if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Expense not found.' });
   const ok = updateDB((db) => {
     const before = (db.expenses || []).length;
-    db.expenses = (db.expenses || []).filter((e) => e.id !== req.params.id);
+    db.expenses = (db.expenses || []).filter((e) => e.id !== req.params.id || !canAccessTenant(req, e));
     return db.expenses.length < before;
   });
   if (!ok) return res.status(404).json({ error: 'Expense not found.' });
@@ -1658,12 +1971,10 @@ router.delete('/expenses/:id', authRequired, requireRole('admin', 'manager'), (r
 });
 
 // ---------- audit log ----------
-router.get('/audit', authRequired, requireRole('admin', 'manager'), (req, res) => {
+router.get('/audit', authRequired, requirePermission('audit.view'), (req, res) => {
   const db = readDB();
   // Audit entries carry the actor's tenant; legacy rows default to the HQ tenant.
-  let list = req.user.role === 'super_admin'
-    ? [...(db.auditLog || [])]
-    : (db.auditLog || []).filter((a) => (a.tenantId || 'tnt_default') === (req.user.tenantId || 'tnt_default'));
+  let list = scoped(db.auditLog || [], req);
   if (req.query.role) list = list.filter((a) => a.role === req.query.role);
   const q = (req.query.q || '').toLowerCase();
   if (q) list = list.filter((a) => (a.userName || '').toLowerCase().includes(q) || (a.action || '').toLowerCase().includes(q) || (a.path || '').toLowerCase().includes(q));
@@ -1676,17 +1987,20 @@ router.get('/search', authRequired, (req, res) => {
   if (q.length < 2) return res.json({ customers: [], tickets: [], invoices: [], leads: [] });
   const db = readDB();
   const isCustomer = req.user.role === 'customer';
+  // Staff search inside their own tenant; customers only ever find themselves.
+  const scope = scopeFor(req.user, req);
+  const inT = (rec) => inScope(rec, scope);
   const customers = isCustomer ? [] : db.customers
-    .filter((c) => c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.phone.includes(q) || c.id.toLowerCase().includes(q))
+    .filter((c) => inT(c) && (c.name.toLowerCase().includes(q) || c.email.toLowerCase().includes(q) || c.phone.includes(q) || c.id.toLowerCase().includes(q)))
     .slice(0, 5).map((c) => ({ id: c.id, label: c.name, sub: `${c.city} · ${c.status}`, to: `/customers/${c.id}` }));
   const tickets = db.tickets
-    .filter((t) => (isCustomer ? t.customerId === req.user.customerId : true) && (t.subject.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)))
+    .filter((t) => (isCustomer ? t.customerId === req.user.customerId : inT(t)) && (t.subject.toLowerCase().includes(q) || t.id.toLowerCase().includes(q)))
     .slice(0, 5).map((t) => ({ id: t.id, label: t.subject, sub: `${t.status} · ${t.priority}`, to: '/tickets' }));
   const invoices = db.invoices
-    .filter((i) => (isCustomer ? i.customerId === req.user.customerId : true) && (i.id.toLowerCase().includes(q) || i.month.includes(q)))
+    .filter((i) => (isCustomer ? i.customerId === req.user.customerId : inT(i)) && (i.id.toLowerCase().includes(q) || i.month.includes(q)))
     .slice(0, 5).map((i) => ({ id: i.id, label: `${i.id} · ${i.month}`, sub: `Rs ${i.amount} · ${i.status}`, to: '/billing' }));
   const leads = isCustomer ? [] : (db.leads || [])
-    .filter((l) => l.name.toLowerCase().includes(q) || l.phone.includes(q))
+    .filter((l) => inT(l) && (l.name.toLowerCase().includes(q) || l.phone.includes(q)))
     .slice(0, 5).map((l) => ({ id: l.id, label: l.name, sub: `lead · ${l.stage}`, to: '/leads' }));
   res.json({ customers, tickets, invoices, leads });
 });

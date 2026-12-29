@@ -16,7 +16,7 @@ const daysAgo = (n) => new Date(Date.now() - n * 86_400_000).toISOString().slice
 
 function seedWithOverdue({ daysLate = 5, amount = 2500 } = {}) {
   const db = buildSeed();
-  db.customers = db.customers.slice(0, 3).map((c, i) => ({ ...c, status: 'active' }));
+  db.customers = db.customers.slice(0, 3).map((c) => ({ ...c, status: 'active' }));
   const customer = db.customers[0];
   db.subscriptions = [{
     id: 'sub_test', customerId: customer.id, planId: db.plans[0].id, status: 'active',

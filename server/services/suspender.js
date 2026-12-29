@@ -115,6 +115,7 @@ async function run({ dryRun = false, actor = 'system' } = {}) {
         action: 'suspend', reason: 'overdue', outstanding: defaulter.outstanding,
         daysLate: defaulter.daysLate, invoices: defaulter.invoices,
         plan: plan?.name || null, radiusUser: username, actor, at: new Date().toISOString(),
+        tenantId: customer.tenantId || 'tnt_default', branchId: customer.branchId || null,
       });
       if (d.suspensionLog.length > 500) d.suspensionLog.length = 500;
       if (cfg.notifyCustomer) {
@@ -123,6 +124,7 @@ async function run({ dryRun = false, actor = 'system' } = {}) {
           id: uid('ntf'), title: `Suspended: ${customer.name}`,
           message: `Service suspended — ${defaulter.daysLate} days overdue, Rs ${defaulter.outstanding} outstanding.`,
           type: 'billing', read: false, date: new Date().toISOString(),
+          tenantId: customer.tenantId || 'tnt_default', branchId: customer.branchId || null,
         });
       }
     });

@@ -95,7 +95,8 @@ function acquireFileLock() {
       if (Date.now() - started > timeoutMs) {
         throw new Error(
           `Timed out after ${timeoutMs}ms waiting for the database lock (${lock}). `
-          + 'Another process may be stuck; remove the lock file only after confirming no writer is running.'
+          + 'Another process may be stuck; remove the lock file only after confirming no writer is running.',
+          { cause: err }
         );
       }
       sleepSync(retryMs);
@@ -152,7 +153,8 @@ function normalize(db, { persist }) {
     return changed;
   } catch (err) {
     throw new Error(
-      `Database migration/backfill failed (${err.message}). The existing database was left untouched; fix the migration and retry.`
+      `Database migration/backfill failed (${err.message}). The existing database was left untouched; fix the migration and retry.`,
+      { cause: err }
     );
   }
 }
@@ -175,14 +177,9 @@ function readDB() {
 
   // Fast path: reads must not queue behind a slow writer. Atomic rename means a
   // reader always sees a complete file; staleness is bounded by one write.
+  // Migration/backfill failures propagate as-is, never as corruption.
   const db = parseOrQuarantine();
-  let changed = false;
-  try {
-    changed = normalize(db, { persist: false });
-  } catch (err) {
-    // Migration/backfill failures are reported as-is, never as corruption.
-    throw err;
-  }
+  const changed = normalize(db, { persist: false });
   if (!changed) return db;
 
   // Normalisation is needed, so redo it under the lock against a fresh copy to

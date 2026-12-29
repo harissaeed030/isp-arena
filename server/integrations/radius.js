@@ -33,7 +33,6 @@ function findUser(username) {
 function upsertUser({ username, password, profile, staticIp, customerId = null, tenantId = null, enabled = true, rateLimit = null }) {
   if (!username || !password) throw new Error('username and password are required.');
   if (String(password).length < 6) throw new Error('RADIUS password must be at least 6 characters.');
-  const d = db();
   const now = new Date().toISOString();
   const hash = bcrypt.hashSync(password, 10);
   const existing = findUser(username);
@@ -80,7 +79,7 @@ function setEnabled(username, enabled) {
 }
 
 function deleteUser(username) {
-  const d = db();
+  db(); // initialize/migrate before using the relational tables
   sqlite.tx((tx) => {
     tx.prepare('DELETE FROM radcheck WHERE username = ?').run(username);
     tx.prepare('DELETE FROM radreply WHERE username = ?').run(username);

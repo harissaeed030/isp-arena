@@ -20,7 +20,12 @@ try {
 }
 
 const DATA_DIR = process.env.ISP_DATA_DIR || path.join(__dirname, '..', 'data');
-const DB_PATH = process.env.ISP_SQLITE_PATH || path.join(DATA_DIR, 'isp-arena.sqlite');
+// Keep both stores together: when the JSON store is relocated via ISP_DB_FILE
+// (documented in .env.example for tests and multi-environment hosts), the SQLite
+// file follows it instead of silently splitting across directories.
+const DB_PATH = process.env.ISP_SQLITE_PATH
+  || (process.env.ISP_DB_FILE ? path.join(path.dirname(process.env.ISP_DB_FILE), 'isp-arena.sqlite') : undefined)
+  || path.join(DATA_DIR, 'isp-arena.sqlite');
 const MIGRATIONS_DIR = path.join(__dirname, 'migrations');
 
 let db = null;
@@ -111,7 +116,7 @@ function migrate({ silent = false } = {}) {
       if (!silent) console.log(`migration applied: ${file}`);
     } catch (err) {
       d.exec('ROLLBACK');
-      throw new Error(`Migration ${file} failed: ${err.message}`);
+      throw new Error(`Migration ${file} failed: ${err.message}`, { cause: err });
     }
   }
   return results;

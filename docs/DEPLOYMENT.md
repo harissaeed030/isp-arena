@@ -73,6 +73,8 @@ cp .env.example .env
 #   JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
 #   APP_URL=https://billing.example.com
 
+# Compose reads JWT_SECRET from .env and passes it explicitly to the container;
+# an unset/empty value stops Compose with a configuration error.
 docker compose up -d --build
 docker compose exec isp-arena node server/cli.js preflight
 curl -fsS localhost:4000/api/health

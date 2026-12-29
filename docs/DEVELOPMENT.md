@@ -14,6 +14,8 @@ server/
   app.js                 Express app factory (bootstrap + middleware + mounts)
   routes.js              Operational REST API (customers, billing, tickets, ...)
   routes-enterprise.js   Tenancy, IPAM, integrations, backups, security
+  routes-expansion.js    Additive JSON modules (HR, KYC, exports, assistant)
+  routes-v5.js           Governance, AI, workflows and platform status
   tenancy.js             Roles, permissions, JSON tenancy migration
   bootstrap.js           Migration + demo seeding for SQLite
   backup.js              Backup / restore / integrity
@@ -71,21 +73,37 @@ Per-user overrides: `permissions: []` (grant) and `deniedPermissions: []` (revok
 router.get('/thing', authRequired, requirePermission('thing.view'), handler);
 ```
 
+Notes (enforced by tests in `server/improvements.test.js`):
+
+- `permissions` / `deniedPermissions` are a **platform-owner power**: only
+  `super_admin` may set them via `POST/PUT /users`. A tenant admin cannot
+  self-grant `'*'` and reach `requirePermission` routes.
+- Use `requireRole(...)` only when the handler is genuinely role-specific
+  (e.g. routes customers also reach, or where the permission map would grant a
+  role the UI never shows the module to). Every other guard should be
+  `requirePermission` so `deniedPermissions` works end to end.
+- A restore (`POST /api/backups/:id/restore`) replaces the whole platform, so
+  the server accepts it from `super_admin` only.
+
 ## Code style
 
 - CommonJS on the server, ESM on the client
 - No new runtime dependencies without discussion — `node:sqlite` replaces an ORM
 - Every mutation must be authorization-guarded and validated
 - Never log secrets; never return `password_hash`
+- `npm run lint` (ESLint, flat config in `eslint.config.js`) must stay clean;
+  CI runs it before the test suites. The config forbids `delete record.id` and
+  `Object.assign(record, req.body)` in handlers — both caused real bugs.
 
 ## Testing conventions
 
 Backend: `node:test` + built-in `fetch`. Tests boot the real Express app on an ephemeral port, so they exercise middleware, auth and storage together. `NODE_ENV=test` disables rate limiting and request logging.
 
 ```bash
-npm test            # 125 backend tests (API, security, migration, services, adapters)
-npm run test:client # 39 React tests (Vitest + Testing Library + jsdom)
-npm run test:all    # both
+npm test            # backend tests (API, security, migration, services, adapters)
+npm run lint        # ESLint
+npm run test:client # React tests (Vitest + Testing Library + jsdom)
+npm run test:all    # backend + client
 ```
 
 Node **22.22.2+** is mandatory: `node:sqlite` ships from 22.5 and jsdom 31 requires ^22.22.2. CI, Docker and `.nvmrc` all use Node 22 LTS.

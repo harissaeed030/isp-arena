@@ -31,6 +31,9 @@ export default function Security() {
   const [policyMsg, setPolicyMsg] = useState('');
 
   const canManage = hasPerm(user, 'backups.manage');
+  // Restore replaces the whole platform (every tenant), so the server allows it
+  // for the platform owner only — the button matches that policy.
+  const isPlatformOwner = user?.role === 'super_admin';
   const canViewSecurity = hasPerm(user, 'security.view');
 
   const load = () => {
@@ -137,6 +140,7 @@ export default function Security() {
             <li className="flex justify-between"><span className="text-slate-500">Password hashing</span><span className="font-semibold">bcrypt (10 rounds)</span></li>
             <li className="flex justify-between"><span className="text-slate-500">Session revocation</span><span className="font-semibold">token versioning</span></li>
             <li className="flex justify-between"><span className="text-slate-500">Tenant isolation</span><span className="font-semibold text-emerald-600">enforced</span></li>
+            <li className="flex justify-between"><span className="text-slate-500">Demo super-admin</span><span className="font-semibold">{status.demoSuperAdmin?.injectionEnabled ? (status.demoSuperAdmin.accountPresent ? 'opt-in account present' : 'injection enabled') : 'disabled'}</span></li>
           </ul>
           <div className="mt-3 flex flex-wrap gap-2">
             <button className="btn-ghost btn-sm" onClick={() => setPwModal(true)}><KeyRound size={13} /> Change password</button>
@@ -262,7 +266,7 @@ export default function Security() {
                   <td className="td">
                     <div className="flex justify-end gap-1">
                       <button className="btn-ghost btn-sm" onClick={() => verify(b)}>Verify</button>
-                      {canManage && <button className="btn-ghost btn-sm" onClick={() => restore(b)}><RotateCcw size={12} /> Restore</button>}
+                      {isPlatformOwner && <button className="btn-ghost btn-sm" onClick={() => restore(b)}><RotateCcw size={12} /> Restore</button>}
                       {canManage && <button className="rounded-lg p-1.5 text-rose-500 hover:bg-rose-50" onClick={() => remove(b)}><Trash2 size={14} /></button>}
                     </div>
                   </td>

@@ -123,7 +123,7 @@ function csrfProtection(req, res, next) {
   const origin = req.headers.origin;
   const hosts = allowedOriginHosts(req);
   if (origin) {
-    let originHost = null;
+    let originHost;
     try { originHost = new URL(origin).host; } catch { originHost = null; }
     if (!originHost || !hosts.has(originHost)) {
       return res.status(403).json({ error: 'Cross-origin request rejected.' });

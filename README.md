@@ -102,6 +102,23 @@ Built with **React + Vite + Tailwind CSS** on the front, **Node.js + Express (JW
 
 ---
 
+## Backend authorization map
+
+The route files intentionally use different storage/authorization helpers; do not
+copy a guard from one module into another without checking its scope rules:
+
+- `server/routes.js` — operational JSON API. Use `requirePermission(...)` for
+  granular grants/denials and `scoped()` / `canAccessCustomer()` / `canAccessTenant()`
+  for tenant and portal ownership checks.
+- `server/routes-enterprise.js` — tenancy, relational IPAM, integrations and
+  platform operations. Its `need(...)` helper applies permission guards, while
+  `recordVisible()` protects relational records; platform-wide actions such as
+  backup restore are additionally restricted to `super_admin`.
+- `server/routes-expansion.js` — additive JSON modules. Use `scopedList()` and
+  `canSee()` for tenant visibility; customer-owned routes use `customerVisible()`.
+  `server/routes-v5.js` contains the governance modules and retains explicit
+  role guards where those are the intended policy.
+
 ## 📦 Deploy
 
 Production deployment (Docker Compose or systemd + nginx) is documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md):
@@ -116,7 +133,8 @@ a missing build or a short `JWT_SECRET`.
 
 ## 🚀 Quick start
 
-Requires **Node.js 18+**.
+Requires **Node.js 22+** (`package.json` engines pin `>=22.22.2`; the relational
+core uses the built-in `node:sqlite`, which ships from Node 22.5).
 
 ```bash
 # 1. install dependencies (API + web client)
@@ -256,11 +274,11 @@ Copy `.env.example` to `.env` and supply a strong `JWT_SECRET` before deploying.
 
 - [ ] Postgres/Prisma persistence layer
 - [ ] Real payment gateway webhooks (JazzCash / EasyPaisa)
-- [ ] RADIUS / MikroTik / OLT integration for live provisioning
-- [ ] SMS/email notifications and dunning automation
+- [x] Multi-tenant (per-tenant/branch) support — `server/tenancy.js`, `/api/tenants`, `/api/branches`
+- [x] RADIUS + MikroTik provisioning and automation (`server/integrations/`, `server/services/suspender.js`); OLT/GPON adapters remain pending vendor hardware access
+- [x] SMS/email notifications and dunning automation (SMTP client, Twilio-compatible SMS, WhatsApp Cloud API, suspension scheduler)
 - [ ] Invoice PDF generation and customer statements
 - [ ] Audit log export + retention policy
-- [ ] Multi-tenant (per-branch) support
 
 ---
 

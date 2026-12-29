@@ -34,7 +34,7 @@ function dumpSQLite() {
 
 function restoreSQLite(payload) {
   if (!sqlite.isAvailable() || !payload?.available) return { restored: 0 };
-  const db = sqlite.getDB();
+
   const counts = {};
   sqlite.tx((d) => {
     for (const t of SQLITE_TABLES) {
@@ -87,7 +87,7 @@ function listBackups() {
   return files.map((f) => {
     const full = path.join(BACKUP_DIR, f);
     const stat = fs.statSync(full);
-    let meta = {};
+    let meta;
     try {
       const parsed = JSON.parse(fs.readFileSync(full, 'utf8'));
       meta = parsed.meta || {};
@@ -96,11 +96,21 @@ function listBackups() {
   });
 }
 
-function readBackupFile({ id, filename }) {
+function backupFilePath({ id, filename } = {}) {
   ensureDir();
-  const file = filename
-    ? path.join(BACKUP_DIR, path.basename(filename))
-    : path.join(BACKUP_DIR, `${id}.json`);
+  // Accept either the backup id (bkp_...) or the on-disk filename (id.json).
+  // Never let a route/CLI reference escape BACKUP_DIR through `../` or a
+  // platform-specific separator.
+  const ref = filename ?? id;
+  const value = String(ref || '');
+  if (!value || value !== path.basename(value) || value.includes('\\') || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value)) {
+    throw new Error('Backup not found.');
+  }
+  return path.join(BACKUP_DIR, value.endsWith('.json') ? value : `${value}.json`);
+}
+
+function readBackupFile({ id, filename }) {
+  const file = backupFilePath({ id, filename });
   if (!fs.existsSync(file)) throw new Error('Backup not found.');
   const payload = JSON.parse(fs.readFileSync(file, 'utf8'));
   const expected = checksum({ json: payload.json, sqlite: payload.sqlite });
@@ -141,9 +151,23 @@ function restoreBackup(ref, { restoredBy = 'cli' } = {}) {
     message: `Restored from backup ${payload.meta?.id}. Pre-restore snapshot: ${safety.id}.`,
     type: 'security', read: false, date: new Date().toISOString(),
   });
+  db.auditLog = db.auditLog || [];
+  db.auditLog.unshift({
+    id: `aud_restore_${Date.now()}`, at: new Date().toISOString(),
+    userId: restoredBy, userName: restoredBy, role: 'super_admin',
+    action: 'Restored backup', detail: `Backup ${payload.meta?.id}; safety snapshot ${safety.id}`,
+    status: 200, ip: null, tenantId: null,
+  });
   writeDB(db);
 
   return { restoredFrom: payload.meta?.id, safetyBackup: safety.id, sqlite: sqliteResult, restoredAt: new Date().toISOString() };
+}
+
+function deleteBackup(ref) {
+  const file = backupFilePath(typeof ref === 'object' && ref !== null ? ref : { id: ref });
+  if (!fs.existsSync(file)) return false;
+  fs.unlinkSync(file);
+  return true;
 }
 
 function prune() {
@@ -185,4 +209,4 @@ function integrityCheck() {
   return { ok: issues.length === 0, issues, sqlite: sqliteReport, checkedAt: new Date().toISOString(), jsonFile: DB_FILE };
 }
 
-module.exports = { createBackup, listBackups, verifyBackup, restoreBackup, prune, integrityCheck, BACKUP_DIR };
+module.exports = { createBackup, listBackups, verifyBackup, restoreBackup, deleteBackup, prune, integrityCheck, BACKUP_DIR };
