@@ -37,6 +37,9 @@ const LABELS = [
   [/^PUT \/api\/settings$/, 'Updated settings'],
   [/^POST \/api\/portal\/pay$/, 'Portal payment'],
   [/^POST \/api\/portal\/tickets$/, 'Portal ticket created'],
+  [/^POST \/api\/ai\/agents\/[^/]+\/run$/, 'Ran AI agent'],
+  [/^POST \/api\/ai\/proposals\/[^/]+\/approve$/, 'Approved AI action proposal'],
+  [/^POST \/api\/ai\/proposals\/[^/]+\/reject$/, 'Rejected AI action proposal'],
 ];
 
 function describe(method, path) {

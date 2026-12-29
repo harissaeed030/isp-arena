@@ -36,13 +36,19 @@ PPPoE secrets are encrypted (AES-256-GCM) and never returned; KYC numbers are ma
 | AI agents | `GET /ai/agents`, `GET /ai/tools`, `GET /ai/status` | Registry is static and read-only; roles: admin, manager |
 | AI runs | `POST /ai/agents/:id/run`, `GET /ai/runs` | Allowlisted read-only tools only; raw prompt never stored (SHA-256 hash + length) |
 | AI governance | `POST /ai/kill-switch` | Admin (super admin / tenant admin); per-tenant daily budget and kill switch |
+| AI approvals | `GET /ai/proposals?status=`, `POST /ai/proposals/:id/approve`, `POST /ai/proposals/:id/reject` | Admin-only decisions; dual control; 7-day TTL; only `open_review_ticket` is executable |
 | Digital twin | `GET /twin/state`, `POST /twin/simulate` | Graph built from OLT/ONU/customer rows plus configured nodes; simulations are read-only |
 | Platform | `GET /platform/status`, `GET /platform/health/deep` | Deep health returns `503` when any probe fails; tenant count only for platform owners |
 
 Agent error codes: `400 PROMPT_INJECTION`, `400 INVALID_INPUT`, `403 AI_DISABLED`,
-`403 FORBIDDEN`, `404 UNKNOWN_AGENT`, `429 AI_BUDGET_EXCEEDED`. Every agent response carries
+`403 FORBIDDEN`, `404 UNKNOWN_AGENT`, `429 AI_BUDGET_EXCEEDED`, `403 DUAL_CONTROL`,
+`409 PROPOSAL_EXPIRED`, `409 ALREADY_DECIDED`. Every agent response carries
 `readOnly: true`, `governance.actionsExecuted: 0` and `proposedActions[]` with
-`requiresApproval: true` / `executed: false` — V5 never executes a proposed action.
+`requiresApproval: true` / `executed: false`, plus a persisted proposal id. A separate
+admin must approve the proposal (dual control — the proposer cannot approve their own); only
+`open_review_ticket` executes, creating an internal ticket. Billing, customer outreach,
+permissions and network configuration are always manual, and approval is refused while the
+kill switch is on. Decisions and executions are written to the audit log.
 Simulations return `mapped: false` with an explicit `reason` when no dependency data exists
 instead of inventing impact. See [V5 roadmap](V5_ROADMAP.md).
 

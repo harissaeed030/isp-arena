@@ -11,6 +11,9 @@ vi.mock('../lib/api', () => ({
   num: (n) => String(n),
 }));
 
+const authState = vi.hoisted(() => ({ role: 'admin' }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ user: { role: authState.role, name: 'Test Admin' } }) }));
+
 import Insights from './Insights';
 
 const PAYLOAD = {
@@ -24,10 +27,26 @@ const PAYLOAD = {
   inventory: { belowReorder: [{ id: 'itm_1', name: 'Router X', inStock: 1, reorderLevel: 5 }] },
 };
 
+const QUEUE = {
+  total: 1, counts: { pending: 1 },
+  governance: { requireDualControl: true, executionAllowlist: ['open_review_ticket'], nonExecutable: ['review_billing_anomalies'] },
+  proposals: [{
+    id: 'aip_1', runId: 'air_1', agentId: 'revenue-guardian', actionType: 'open_review_ticket',
+    title: 'Open an internal review ticket', summary: '2 billing anomaly(ies) need human review.',
+    executable: true, executionNote: 'Creates an internal ticket only.', status: 'pending',
+    proposedBy: { name: 'Sara Malik', role: 'manager' }, createdAt: '2026-12-28T00:00:00.000Z', expiresAt: '2027-01-04T00:00:00.000Z',
+    decision: null, execution: null,
+  }],
+};
+
 beforeEach(() => {
   get.mockReset(); post.mockReset();
-  get.mockResolvedValue(PAYLOAD);
-  post.mockResolvedValue({ answer: 'Billed 100000, collected 80000.', readOnly: true, topic: 'revenue', disclaimer: 'read-only' });
+  authState.role = 'admin';
+  get.mockImplementation((p) => Promise.resolve(p.startsWith('/ai/proposals') ? QUEUE : PAYLOAD));
+  post.mockImplementation((p) => {
+    if (p.startsWith('/ai/proposals/')) return Promise.resolve({ executed: true, proposal: { ...QUEUE.proposals[0], status: 'executed' } });
+    return Promise.resolve({ answer: 'Billed 100000, collected 80000.', readOnly: true, topic: 'revenue', disclaimer: 'read-only' });
+  });
 });
 
 describe('AI Insights page', () => {
@@ -49,5 +68,22 @@ describe('AI Insights page', () => {
     await waitFor(() => expect(post).toHaveBeenCalledWith('/assistant/ask', { question: 'How is revenue?' }));
     expect(await screen.findByText('Billed 100000, collected 80000.')).toBeInTheDocument();
     expect(screen.getByText('read-only')).toBeInTheDocument();
+  });
+
+  it('shows pending proposals and approves one', async () => {
+    render(<MemoryRouter><Insights /></MemoryRouter>);
+    expect(await screen.findByText('Open an internal review ticket')).toBeInTheDocument();
+    expect(screen.getByText(/2 billing anomaly/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /^approve$/i }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/ai/proposals/aip_1/approve', {}));
+    expect(await screen.findByText(/approved and executed/i)).toBeInTheDocument();
+  });
+
+  it('does not offer approval controls to managers', async () => {
+    authState.role = 'manager';
+    render(<MemoryRouter><Insights /></MemoryRouter>);
+    expect(await screen.findByText('Open an internal review ticket')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /^approve$/i })).not.toBeInTheDocument();
+    expect(screen.getByText('admin approval')).toBeInTheDocument();
   });
 });

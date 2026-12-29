@@ -1,7 +1,7 @@
 # V5 — Planet-scale AI telecom super platform (roadmap)
 
 The V5 brief describes 25 subsystems across ten stages. This repository now contains a
-**tested foundation for three of them** plus the schema room to grow. Everything else is
+**tested foundation for four of them** plus the schema room to grow. Everything else is
 listed below with an honest status; nothing in this document claims a subsystem exists
 because a mockup or placeholder route exists.
 
@@ -16,7 +16,7 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Agent registry + read-only tool allowlist | IMPLEMENTED | `GET /ai/agents`, `GET /ai/tools`; 4 agents, 8 tools, all tenant-scoped and read-only |
 | Agent execution + audit | IMPLEMENTED | `POST /ai/agents/:id/run`, `GET /ai/runs`; prompt hash + length only, per-run audit row |
 | Kill switch + budget | IMPLEMENTED | `POST /ai/kill-switch`, `settings.ai.maxRunsPerDay`, `AI_DISABLED`/`AI_BUDGET_EXCEEDED` |
-| Approval-gated actions | PARTIAL | Agents emit `proposedActions[]` flagged `requiresApproval`, but no approval executor exists yet; nothing executes |
+| Approval-gated actions | IMPLEMENTED | `GET /ai/proposals`, approve/reject admin-only with **dual control** (proposer ≠ approver), 7-day TTL, audit entries; only `open_review_ticket` executes (internal ticket), everything else stays manual |
 | Prompt-injection defence | IMPLEMENTED | Refuses instruction-override patterns with `400 PROMPT_INJECTION`; no model calls leave the tenant |
 | Agent evaluation harness | NOT IMPLEMENTED | Needs labelled fixtures + scoring; deliberately out of this pass |
 | Multi-model routing / provider abstraction | NOT IMPLEMENTED | No model provider is called today (deterministic tool summariser) |
@@ -61,14 +61,14 @@ hardware/credential decision from the operator.
 3. **No autonomous mutation.** Agents cannot write billing, permissions, customer data or
    network configuration; proposed actions are approval-flagged and unexecuted.
 4. **Tenant isolation everywhere.** Every tool reads through the same tenant-scoped store as
-   the REST API; the 9-test suite plus the existing IDOR suites enforce it.
-5. **Reversible schema.** JSON schema v5 adds `aiRuns`, `workflows`, `events` and
-   `settings.ai`; `migrateJSON` upgrades v4 data in place and fresh seeds are already
+   the REST API; the 19 V5 tests plus the existing IDOR suites enforce it.
+5. **Reversible schema.** JSON schema v6 adds `aiRuns`, `aiProposals`, `workflows`, `events`
+   and `settings.ai` (dual control + TTL); `migrateJSON` upgrades v4 data in place and fresh seeds are already
    normalised.
 
 ## Next safe increments (in dependency order)
 
-1. Approval queue + executor with dual control and full audit (stage 1 "PARTIAL").
+1. ~~Approval queue + executor with dual control and full audit~~ (shipped in schema v6).
 2. Event log producer for `events` with retention, then a read API (foundation for stages 3/4).
 3. Live twin telemetry as a **read-only adapter** once OLT credentials exist (currently BLOCKED).
 4. OpenAPI generation from the existing routers, then contract tests.

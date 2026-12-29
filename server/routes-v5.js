@@ -33,7 +33,64 @@ function round2(n) { return Math.round(Number(n || 0) * 100) / 100; }
 function monthKey(offset = 0) { const d = new Date(); d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth() + offset); return d.toISOString().slice(0, 7); }
 function daysAgo(dateStr) { const t = Date.parse(dateStr); return Number.isNaN(t) ? null : Math.floor((Date.now() - t) / 86_400_000); }
 function today() { return new Date().toISOString().slice(0, 10); }
-function aiConfig(db) { return { enabled: true, killSwitch: false, maxRunsPerDay: 200, requireApprovalForActions: true, ...(db.settings?.ai || {}) }; }
+function aiConfig(db) {
+  return {
+    enabled: true, killSwitch: false, maxRunsPerDay: 200, requireApprovalForActions: true,
+    requireDualControl: true, proposalTtlDays: 7, ...(db.settings?.ai || {}),
+  };
+}
+
+// Every action an agent may propose. `executable` is only true for internal,
+// reversible administrative work; billing, permissions, customer contact and
+// network configuration always stay manual.
+const ACTIONS = {
+  review_billing_anomalies: {
+    title: 'Review billing anomalies', executable: false,
+    reason: 'Money-affecting records must be corrected by a human; no automatic billing change is permitted.',
+  },
+  contact_churn_risk_customers: {
+    title: 'Contact churn-risk subscribers', executable: false,
+    reason: 'Outbound customer communication is never automated; a human sends it.',
+  },
+  open_review_ticket: {
+    title: 'Open an internal review ticket', executable: true,
+    reason: 'Creates an internal ticket only — no customer contact, billing or network change.',
+  },
+};
+
+const EXECUTORS = {
+  open_review_ticket: (db, proposal) => {
+    const now = new Date();
+    const day = now.toISOString().slice(0, 10);
+    const ticket = {
+      id: uid('tkt'), customerId: null, subject: `AI review: ${proposal.title}`,
+      category: 'AI Review', priority: 'low', status: 'open', assignee: null,
+      slaDueAt: new Date(now.getTime() + 72 * 3_600_000).toISOString(), slaHours: 72, slaBreached: false,
+      createdAt: day, updatedAt: day, description: proposal.summary,
+      messages: [{ from: 'system', text: `Created from approved AI proposal ${proposal.id} (run ${proposal.runId}).`, date: day }],
+      tenantId: proposal.tenantId, branchId: null, source: 'ai_proposal', proposalId: proposal.id,
+    };
+    db.tickets = db.tickets || [];
+    db.tickets.push(ticket);
+    return { ticketId: ticket.id };
+  },
+};
+
+function proposalTtlDays(db) {
+  const raw = Number(aiConfig(db).proposalTtlDays);
+  return Math.min(30, Math.max(1, Number.isFinite(raw) ? raw : 7));
+}
+function isExpired(proposal) { return Date.parse(proposal.expiresAt) < Date.now(); }
+// A pending proposal past its deadline reports as expired without a write.
+function displayStatus(p) { return p.status === 'pending' && isExpired(p) ? 'expired' : p.status; }
+function publicProposal(p) {
+  return {
+    id: p.id, runId: p.runId, agentId: p.agentId, actionType: p.actionType, title: p.title,
+    summary: p.summary, executable: Boolean(p.executable), executionNote: p.executionNote,
+    status: displayStatus(p), proposedBy: p.proposedBy, createdAt: p.createdAt, expiresAt: p.expiresAt,
+    decision: p.decision || null, execution: p.execution || null,
+  };
+}
 
 // ------------------------------------------------------------------- tools
 // Each tool is read-only and tenant-scoped: it receives the DB snapshot + req.
@@ -188,7 +245,11 @@ function auditRun(db, req, entry) {
 // -------------------------------------------------------------- AI governance
 router.get('/ai/agents', authRequired, requireRole('admin', 'manager'), (req, res) => {
   res.json({
-    governance: { requireApprovalForActions: true, toolsReadOnly: true, budget: aiConfig(readDB()).maxRunsPerDay },
+    governance: {
+      requireApprovalForActions: true, toolsReadOnly: true, budget: aiConfig(readDB()).maxRunsPerDay,
+      requireDualControl: aiConfig(readDB()).requireDualControl !== false,
+      executableActions: Object.keys(EXECUTORS),
+    },
     agents: AGENTS.map((a) => ({ ...a, tools: a.tools.map((t) => ({ id: t, description: TOOLS[t]?.description })) })),
   });
 });
@@ -205,7 +266,10 @@ router.get('/ai/status', authRequired, requireRole('admin', 'manager'), (req, re
   res.json({
     enabled: cfg.enabled, killSwitch: cfg.killSwitch, maxRunsPerDay: cfg.maxRunsPerDay,
     runsToday: runsToday.length, remainingToday: Math.max(0, cfg.maxRunsPerDay - runsToday.length),
-    tools: Object.keys(TOOLS).length, agents: AGENTS.map((a) => a.id), actionsExecuted: 0,
+    tools: Object.keys(TOOLS).length, agents: AGENTS.map((a) => a.id),
+    pendingProposals: scoped(db.aiProposals || [], req).filter((p) => displayStatus(p) === 'pending').length,
+    executedProposals: scoped(db.aiProposals || [], req).filter((p) => p.status === 'executed').length,
+    actionsExecuted: scoped(db.aiProposals || [], req).filter((p) => p.status === 'executed').length,
   });
 });
 
@@ -234,15 +298,37 @@ router.post('/ai/agents/:id/run', authRequired, requireRole('admin', 'manager'),
   // Allowlist: only the agent's declared tools can run, regardless of input.
   const results = agent.tools.map((toolId) => ({ tool: toolId, ...TOOLS[toolId].run(db, req, req.body || {}) }));
   const durationMs = Date.now() - started;
+  const anomalies = results.flatMap((r) => r.data?.anomalies || []);
+  const risks = results.flatMap((r) => r.data?.risks || []);
   const actions = [];
-  if (results.some((r) => (r.data?.anomalies || []).length)) actions.push({ type: 'review_billing_anomalies', requiresApproval: true, executed: false });
-  if (results.some((r) => (r.data?.risks || []).length)) actions.push({ type: 'contact_churn_risk_customers', requiresApproval: true, executed: false });
+  if (anomalies.length) actions.push({ type: 'review_billing_anomalies', summary: `${anomalies.length} billing anomaly(ies) need human review.` });
+  if (risks.length) actions.push({ type: 'contact_churn_risk_customers', summary: `${risks.length} subscriber(s) scored as churn risk.` });
+  if (actions.length) actions.push({ type: 'open_review_ticket', summary: `${actions.length} finding(s) from ${agent.name} need an internal follow-up.` });
+
+  const runId = uid('air');
+  const ttlMs = proposalTtlDays(db) * 86_400_000;
+  const nowMs = Date.now();
+  const proposals = actions.map((a) => {
+    const meta = ACTIONS[a.type] || { title: a.type, executable: false, reason: 'Unrecognised action; manual handling only.' };
+    return {
+      id: uid('aip'), runId, tenantId: tenantOf(req), agentId: agent.id,
+      actionType: a.type, title: meta.title, summary: a.summary,
+      executable: Boolean(meta.executable), executionNote: meta.reason,
+      status: 'pending',
+      proposedBy: { userId: req.user.id, name: req.user.name, role: req.user.role },
+      createdAt: new Date(nowMs).toISOString(), expiresAt: new Date(nowMs + ttlMs).toISOString(),
+      decision: null, execution: null,
+    };
+  });
 
   const output = {
     agent: agent.id, agentName: agent.name, readOnly: true,
     summary: results.map((r) => r.summary).join(' '),
     results: results.map((r) => ({ tool: r.tool, summary: r.summary, data: r.data })),
-    proposedActions: actions,
+    proposedActions: proposals.map((p) => ({
+      id: p.id, type: p.actionType, title: p.title, requiresApproval: true,
+      executed: false, executable: p.executable,
+    })),
     explanation: {
       toolsUsed: results.map((r) => r.tool),
       dataSources: ['customers', 'invoices', 'payments', 'tickets', 'nodes', 'olts', 'onus'],
@@ -255,12 +341,15 @@ router.post('/ai/agents/:id/run', authRequired, requireRole('admin', 'manager'),
 
   updateDB((d) => {
     auditRun(d, req, {
-      id: uid('air'), agentId: agent.id, userId: req.user.id, tenantId: tenantOf(req),
+      id: runId, agentId: agent.id, userId: req.user.id, tenantId: tenantOf(req),
       at: new Date().toISOString(), success: true, durationMs,
       tools: results.map((r) => r.tool), inputLength: input.length,
       inputHash: crypto.createHash('sha256').update(input).digest('hex'),
-      proposedActions: actions.length, executedActions: 0,
+      proposedActions: proposals.length, executedActions: 0,
     });
+    d.aiProposals = d.aiProposals || [];
+    d.aiProposals.unshift(...proposals);
+    if (d.aiProposals.length > 2000) d.aiProposals.length = 2000;
   });
   res.json(output);
 });
@@ -272,6 +361,121 @@ router.get('/ai/runs', authRequired, requireRole('admin', 'manager'), (req, res)
     total: rows.length,
     runs: rows.slice(0, 50).map(({ inputHash, ...safe }) => ({ ...safe, promptHash: inputHash?.slice(0, 12) })),
   });
+});
+
+// ------------------------------------------------------- approval queue
+router.get('/ai/proposals', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const wanted = String(req.query.status || '').toLowerCase();
+  let rows = scoped(db.aiProposals || [], req).map(publicProposal);
+  const counts = rows.reduce((acc, p) => { acc[p.status] = (acc[p.status] || 0) + 1; return acc; }, {});
+  if (wanted) rows = rows.filter((p) => p.status === wanted);
+  res.json({
+    total: rows.length, counts,
+    governance: {
+      requireDualControl: aiConfig(db).requireDualControl !== false,
+      executionAllowlist: Object.keys(EXECUTORS),
+      nonExecutable: Object.entries(ACTIONS).filter(([, a]) => !a.executable).map(([id]) => id),
+    },
+    proposals: rows.slice(0, 50),
+  });
+});
+
+router.post('/ai/proposals/:id/approve', authRequired, requireRole('admin'), (req, res) => {
+  const actor = { userId: req.user.id, name: req.user.name, role: req.user.role };
+  const at = new Date().toISOString();
+  const reason = String(req.body?.reason || '').slice(0, 200);
+  const dbBefore = readDB();
+  const found = (dbBefore.aiProposals || []).find((p) => p.id === req.params.id);
+  if (!found || !canSee(req, found)) return res.status(404).json({ error: 'Proposal not found.' });
+  const live = displayStatus(found);
+  if (live === 'expired') return res.status(409).json({ error: 'Proposal expired before approval.', code: 'PROPOSAL_EXPIRED' });
+  if (live !== 'pending') return res.status(409).json({ error: `Proposal already ${live}.`, code: 'ALREADY_DECIDED', status: live });
+
+  const cfg = aiConfig(dbBefore);
+  if (cfg.requireDualControl !== false && found.proposedBy?.userId === req.user.id) {
+    return res.status(403).json({ error: 'Dual control: the proposer cannot approve their own proposal.', code: 'DUAL_CONTROL' });
+  }
+  if (!cfg.enabled || cfg.killSwitch) {
+    // Humans may still reject while AI execution is frozen; approving is blocked.
+    return res.status(403).json({ error: 'Approval is blocked while AI execution is disabled.', code: 'AI_DISABLED' });
+  }
+
+  let execution = null;
+  let executionError = null;
+  const executor = found.executable ? EXECUTORS[found.actionType] : null;
+  const stored = updateDB((d) => {
+    const p = (d.aiProposals || []).find((x) => x.id === found.id);
+    // Re-check inside the lock: a concurrent decision must not execute twice.
+    if (!p) return null;
+    if (p.status !== 'pending') return { conflict: p.status };
+    if (isExpired(p)) return { conflict: 'expired' };
+    p.decision = { by: actor, at, reason: reason || null };
+    p.status = 'approved';
+    if (executor) {
+      try {
+        execution = executor(d, p);
+        p.status = 'executed';
+        p.execution = { at, by: actor, result: execution };
+      } catch (err) {
+        executionError = err.message;
+        p.status = 'execution_failed';
+        p.execution = { at, by: actor, error: err.message };
+      }
+    }
+    d.auditLog = d.auditLog || [];
+    d.auditLog.unshift({
+      id: uid('aud'), at, userId: actor.userId, userName: actor.name, role: actor.role,
+      tenantId: p.tenantId, action: 'Approved AI action proposal',
+      detail: `${p.id} ${p.actionType} → ${p.status}${reason ? ` (reason: ${reason})` : ''}`,
+      status: 200, ip: req.ip,
+    });
+    return publicProposal(p);
+  });
+  if (!stored) return res.status(404).json({ error: 'Proposal not found.' });
+  if (stored.conflict) {
+    return res.status(409).json({
+      error: stored.conflict === 'expired' ? 'Proposal expired before approval.' : `Proposal already ${stored.conflict}.`,
+      code: stored.conflict === 'expired' ? 'PROPOSAL_EXPIRED' : 'ALREADY_DECIDED', status: stored.conflict,
+    });
+  }
+  res.json({ proposal: stored, executed: Boolean(execution), result: execution, error: executionError });
+});
+
+router.post('/ai/proposals/:id/reject', authRequired, requireRole('admin'), (req, res) => {
+  const actor = { userId: req.user.id, name: req.user.name, role: req.user.role };
+  const at = new Date().toISOString();
+  const reason = String(req.body?.reason || '').slice(0, 200);
+  const found = (readDB().aiProposals || []).find((p) => p.id === req.params.id);
+  if (!found || !canSee(req, found)) return res.status(404).json({ error: 'Proposal not found.' });
+  const live = displayStatus(found);
+  if (live === 'expired') return res.status(409).json({ error: 'Proposal expired.', code: 'PROPOSAL_EXPIRED' });
+  if (live !== 'pending') return res.status(409).json({ error: `Proposal already ${live}.`, code: 'ALREADY_DECIDED', status: live });
+
+  const stored = updateDB((d) => {
+    const p = (d.aiProposals || []).find((x) => x.id === found.id);
+    if (!p) return null;
+    if (p.status !== 'pending') return { conflict: p.status };
+    if (isExpired(p)) return { conflict: 'expired' };
+    p.status = 'rejected';
+    p.decision = { by: actor, at, reason: reason || null };
+    d.auditLog = d.auditLog || [];
+    d.auditLog.unshift({
+      id: uid('aud'), at, userId: actor.userId, userName: actor.name, role: actor.role,
+      tenantId: p.tenantId, action: 'Rejected AI action proposal',
+      detail: `${p.id} ${p.actionType} rejected${reason ? ` (reason: ${reason})` : ''}`,
+      status: 200, ip: req.ip,
+    });
+    return publicProposal(p);
+  });
+  if (!stored) return res.status(404).json({ error: 'Proposal not found.' });
+  if (stored.conflict) {
+    return res.status(409).json({
+      error: stored.conflict === 'expired' ? 'Proposal expired.' : `Proposal already ${stored.conflict}.`,
+      code: stored.conflict === 'expired' ? 'PROPOSAL_EXPIRED' : 'ALREADY_DECIDED', status: stored.conflict,
+    });
+  }
+  res.json({ proposal: stored, executed: false });
 });
 
 router.post('/ai/kill-switch', authRequired, requireRole('admin'), (req, res) => {
@@ -376,7 +580,10 @@ function platformStatus(req) {
     app: { name: 'isp-arena', version: appVersion, node: process.version, uptimeSeconds: Math.round(process.uptime()), env: process.env.NODE_ENV || 'development' },
     data: {
       backend: 'json+sqlite', schemaVersion: db.schemaVersion,
-      collections: { customers: db.customers?.length || 0, invoices: db.invoices?.length || 0, payments: db.payments?.length || 0, users: db.users?.length || 0, aiRuns: db.aiRuns?.length || 0 },
+      collections: {
+        customers: db.customers?.length || 0, invoices: db.invoices?.length || 0, payments: db.payments?.length || 0,
+        users: db.users?.length || 0, aiRuns: db.aiRuns?.length || 0, aiProposals: db.aiProposals?.length || 0,
+      },
       sqlite: sqliteStatus,
     },
     security: {
