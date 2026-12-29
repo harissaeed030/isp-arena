@@ -50,10 +50,16 @@ function backfillDefaults(db) {
 // The JSON store is a single file: read-modify-write cycles must be serialized
 // across processes, otherwise two workers can lose each other's updates. The lock
 // is an O_EXCL file with a stale-lock takeover and a bounded wait.
-const LOCK_RETRY_MS = Number(process.env.ISP_DB_LOCK_RETRY_MS || 10);
-const LOCK_TIMEOUT_MS = Number(process.env.ISP_DB_LOCK_TIMEOUT_MS || 5000);
-const LOCK_STALE_MS = Number(process.env.ISP_DB_LOCK_STALE_MS || 10000);
 const sleepBuffer = new Int32Array(new SharedArrayBuffer(4));
+
+// Read at acquire time so operators (and tests) can tune without a restart.
+function lockSettings() {
+  return {
+    retryMs: Number(process.env.ISP_DB_LOCK_RETRY_MS || 10),
+    timeoutMs: Number(process.env.ISP_DB_LOCK_TIMEOUT_MS || 5000),
+    staleMs: Number(process.env.ISP_DB_LOCK_STALE_MS || 10000),
+  };
+}
 let lockHeldInProcess = false;
 
 function sleepSync(ms) {
@@ -66,6 +72,7 @@ function lockFilePath() { return `${DB_FILE}.lock`; }
 function acquireFileLock() {
   const lock = lockFilePath();
   const started = Date.now();
+  const { retryMs, timeoutMs, staleMs } = lockSettings();
   for (;;) {
     try {
       const fd = fs.openSync(lock, 'wx', 0o600);
@@ -78,18 +85,18 @@ function acquireFileLock() {
       // Break a lock left behind by a crashed process.
       try {
         const stat = fs.statSync(lock);
-        if (Date.now() - stat.mtimeMs > LOCK_STALE_MS) {
+        if (Date.now() - stat.mtimeMs > staleMs) {
           fs.unlinkSync(lock);
           continue;
         }
       } catch { continue; }
-      if (Date.now() - started > LOCK_TIMEOUT_MS) {
+      if (Date.now() - started > timeoutMs) {
         throw new Error(
-          `Timed out after ${LOCK_TIMEOUT_MS}ms waiting for the database lock (${lock}). `
+          `Timed out after ${timeoutMs}ms waiting for the database lock (${lock}). `
           + 'Another process may be stuck; remove the lock file only after confirming no writer is running.'
         );
       }
-      sleepSync(LOCK_RETRY_MS);
+      sleepSync(retryMs);
     }
   }
 }

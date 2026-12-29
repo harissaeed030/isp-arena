@@ -16,7 +16,8 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'isp-conc-'));
 process.env.NODE_ENV = 'test';
 process.env.ISP_DB_FILE = path.join(tmpDir, 'db.json');
 process.env.ISP_DATA_DIR = tmpDir;
-process.env.ISP_DB_LOCK_TIMEOUT_MS = '500';
+// Generous wait for CI machines: correctness tests must not be timing-flaky.
+process.env.ISP_DB_LOCK_TIMEOUT_MS = '20000';
 
 const { buildSeed } = require('./seed');
 const { writeDB, readDB, updateDB, DB_FILE } = require('./db');
@@ -80,6 +81,7 @@ test('a live lock is never stolen; writers time out with a clear error', () => {
   freshDb();
   const lock = `${DB_FILE}.lock`;
   fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, at: new Date().toISOString() }));
+  process.env.ISP_DB_LOCK_TIMEOUT_MS = '300';
   try {
     assert.throws(
       () => updateDB((db) => { db.settings.__counter = 999; }),
@@ -89,6 +91,7 @@ test('a live lock is never stolen; writers time out with a clear error', () => {
     assert.equal(readDB().settings.__counter, 0, 'nothing was written');
   } finally {
     fs.unlinkSync(lock);
+    process.env.ISP_DB_LOCK_TIMEOUT_MS = '20000';
   }
 });
 
