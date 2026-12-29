@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download } from 'lucide-react';
+import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck } from 'lucide-react';
 import { api, money, num } from '../lib/api';
 import { Badge, Card, SectionTitle, Spinner, EmptyState } from '../components/ui';
+import { useAuth } from '../context/AuthContext';
 
 const SUGGESTIONS = [
   'How is revenue this month?',
@@ -11,15 +12,33 @@ const SUGGESTIONS = [
 ];
 
 export default function Insights() {
+  const { user } = useAuth();
   const [data, setData] = useState(null);
   const [err, setErr] = useState('');
   const [question, setQuestion] = useState('');
   const [answer, setAnswer] = useState(null);
   const [asking, setAsking] = useState(false);
+  const [queue, setQueue] = useState(null);
+  const [decision, setDecision] = useState('');
+
+  const canDecide = ['admin', 'super_admin'].includes(user?.role);
+  const loadQueue = () => api.get('/ai/proposals?status=pending').then(setQueue).catch(() => setQueue({ proposals: [], counts: {} }));
 
   useEffect(() => {
     api.get('/assistant/insights').then(setData).catch((e) => setErr(e.message));
+    loadQueue();
   }, []);
+
+  const decide = async (id, action) => {
+    setDecision('');
+    try {
+      const res = await api.post(`/ai/proposals/${id}/${action}`, {});
+      setDecision(res.executed ? 'Approved and executed (internal ticket created).' : `Proposal ${action === 'approve' ? 'approved for manual handling' : 'rejected'}.`);
+      loadQueue();
+    } catch (e) {
+      setDecision(e.message);
+    }
+  };
 
   const ask = async (text) => {
     const q = (text ?? question).trim();
@@ -82,6 +101,43 @@ export default function Insights() {
             <p className="mt-1 text-[11px] opacity-70">{answer.disclaimer}</p>
           </div>
         )}
+      </Card>
+
+
+      <Card className="p-5">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <ShieldCheck size={16} className="text-brand-600" />
+          <h3 className="font-bold">Action proposals</h3>
+          <Badge tone="amber">human approval required</Badge>
+          {queue?.counts?.pending ? <span className="text-xs text-slate-500">{queue.counts.pending} pending</span> : null}
+        </div>
+        {!queue ? <p className="text-sm text-slate-500">Loading queue…</p> : queue.proposals.length === 0 ? (
+          <EmptyState title="No pending proposals" hint="Agents only ever propose; nothing runs without approval." />
+        ) : (
+          <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+            {queue.proposals.map((p) => (
+              <li key={p.id} className="flex flex-col gap-2 py-3 sm:flex-row sm:items-start sm:justify-between">
+                <div>
+                  <p className="font-medium">{p.title}</p>
+                  <p className="text-xs text-slate-500">{p.summary}</p>
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    {p.agentId} · proposed by {p.proposedBy?.name || 'unknown'} · {p.executable ? 'executable: internal ticket' : 'manual handling only'}
+                  </p>
+                </div>
+                <div className="flex shrink-0 gap-2">
+                  {canDecide ? (
+                    <>
+                      <button className="btn-primary btn-sm" onClick={() => decide(p.id, 'approve')}>Approve</button>
+                      <button className="btn-ghost btn-sm" onClick={() => decide(p.id, 'reject')}>Reject</button>
+                    </>
+                  ) : <Badge tone="slate">admin approval</Badge>}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {decision && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{decision}</p>}
+        <p className="mt-3 text-[11px] text-slate-500">Dual control: the person who ran the agent cannot approve their own proposal. Billing, customer outreach and network changes always stay manual.</p>
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">

@@ -44,10 +44,10 @@ Memory (single instance) and SQLite (atomic UPSERT across instances) stores; req
 
 ## Testing & CI
 
-`npm test` **195/195**, `npm run test:client` **42/42**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
+`npm test` **206/206**, `npm run test:client` **44/44**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
 - CI: [run 52423707232](https://github.com/harissaeed030/isp-arena/actions/runs/52423707232) — all steps green on `be93f33` (previous pass: run 52420717521 on `3d97c2b`).
-- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 195/195 backend, client 42/42, build OK; no `.lock`/`.tmp` leftovers.
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 206/206 backend, client 44/44, build OK; no `.lock`/`.tmp` leftovers.
 - A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
 
 ## Enterprise expansion
@@ -59,7 +59,9 @@ Implemented and tested: KYC, encrypted PPPoE credentials, subscriber history, CS
 Implemented and tested in `server/v5.foundation.test.js` (9 tests, schema v5):
 governed read-only AI agents (4 agents, 8 allowlisted tenant-scoped tools, prompt-injection
 refusal, per-tenant kill switch, daily budget, SHA-256 prompt hashing instead of prompt
-storage, approval-only proposed actions), a digital twin (`/twin/state` graph from real
+storage), an approval queue with dual control (the proposer cannot approve their own
+proposal), 7-day expiry, admin-only decisions, a single allowlisted executor that creates
+only an internal ticket, and full audit entries for approve/reject; a digital twin (`/twin/state` graph from real
 OLT/ONU/customer rows, `olt_failure` simulation with revenue-at-risk, `node_failure`
 returning `mapped: false` rather than invented impact), and platform status + deep health
 (DB read, SQLite `quick_check`, backup dir, rate-limit store). Agents are asserted to leave
