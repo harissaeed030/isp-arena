@@ -246,9 +246,24 @@ test('invoice detail returns customer, plan and settings for printing', async ()
 });
 
 test('customers cannot read other customers invoices', async () => {
-  const auth = await tokenFor('customer@isparena.com', 'customer123');
-  const res = await fetch(`${base}/api/invoices/inv_0002_m0`, { headers: auth });
+  // Resolve ownership from the API: the seeded portal user's customer id is not
+  // guaranteed to be a particular index, so never hardcode an invoice id.
+  const portalAuth = await tokenFor('customer@isparena.com', 'customer123');
+  const portal = await (await fetch(`${base}/api/portal/me`, { headers: portalAuth })).json();
+  const ownId = portal.customer.id;
+
+  const adminAuth = await tokenFor('admin@isparena.com', 'admin123');
+  const all = await (await fetch(`${base}/api/invoices?limit=100`, { headers: adminAuth })).json();
+  const foreign = all.items.find((i) => i.customerId !== ownId);
+  assert.ok(foreign, 'fixture has an invoice belonging to another customer');
+  const res = await fetch(`${base}/api/invoices/${foreign.id}`, { headers: portalAuth });
   assert.equal(res.status, 404);
+
+  const own = all.items.find((i) => i.customerId === ownId);
+  if (own) {
+    const ok = await fetch(`${base}/api/invoices/${own.id}`, { headers: portalAuth });
+    assert.equal(ok.status, 200, 'the portal user can still read their own invoice');
+  }
 });
 
 test('profile update and change-password validation', async () => {

@@ -1,102 +1,61 @@
-# Production readiness report
+# Production readiness report — hardening pass 2
 
-_Last verified: 2026-12-28 · branch `arena/13132f0f-isp-arena` · commit `d059676`_
-Honest statuses: **PASS** (implemented and tested), **BLOCKED** (needs hardware/credentials we do not have), **NOT TESTED** (code exists, no live environment).
+_Branch `arena/13132f0f-isp-arena`. Statuses: **PASS** (implemented + tested), **FAIL**, **BLOCKED** (hardware/credentials), **NOT IMPLEMENTED**, **NOT TESTED**._
 
-## CI
+## Authentication & sessions — PASS
 
-| Check | Status | Evidence |
+| Item | Status | Evidence |
 |---|---|---|
-| GitHub Actions workflow | **PASS** | [run 52415782298](https://github.com/harissaeed030/isp-arena/actions/runs/52415782298) — install, migrate, API tests, client tests, integrity, build, preflight all green |
-| Toolchain | **PASS** | Node 22.22.3; engines `>=22.22.2` (jsdom 31 + `node:sqlite`); pin in CI, Dockerfile, `.nvmrc` |
+| HttpOnly cookie sessions | **PASS** | `server/session.test.js` (10 tests) — attributes, cookie-only auth |
+| CSRF (double-submit + Origin) | **PASS** | cookie POST without token → 403; cross-origin → 403; bearer exempt |
+| Session revocation | **PASS** | logout clears cookies; logout-all invalidates all devices |
+| Fixation / replay | **PASS** | fresh `jti` per login; forged cookie 401 |
+| Password hashing & reset | **PASS** | bcrypt 10, single-use hashed reset tokens, rate-limited |
+| Role coverage | **PASS** | admin, manager, support, technician, customer logins tested |
+| Backward compatibility | **PASS** | login still returns a bearer token; existing API tests unchanged |
 
-The previous CI failure was purely a Node 20 vs jsdom 31 engine conflict. The app already required Node ≥ 22.5, so CI moved to 22 LTS instead of downgrading packages.
+## CSP, headers, XSS, CORS — PASS
 
-## Tests
+- Strict CSP (`script-src 'self'`, no `unsafe-eval`, `object-src 'none'`), `nosniff`, strict referrer policy, permissions policy, COOP, HSTS in production, CSP `frame-ancestors` configurable for previews.
+- `server/xss.test.js` (4) proves payloads round-trip as JSON and are never reflected into HTML; `client/src/pages/Xss.test.jsx` proves React renders stored payloads as text (no `<script>`/`<img>` nodes).
+- `eval()` removed from the seed generator.
+- CORS: explicit `CORS_ORIGINS` allowlist with credentials; permissive CORS only outside production.
 
-```
-npm test            125/125   (API, security, migration, services, adapters)
-npm run test:client  39/39    (Vitest + Testing Library + jsdom)
-npm run build        OK
-node server/cli.js integrity   ok
-npm run preflight    ok (dev warnings only)
-```
-
-Suites: `api.test.js` (31), `security.test.js` (23), `automation.api.test.js` (12), `migration.test.js` (5), `preflight.test.js` (5), `hardening.test.js` (9), `integrations.api.test.js` (5), mailer (12), suspender (13), SMS (6), WhatsApp (4). Client: permissions, UI kit, login, customers, automation, layout/nav gating, integrations.
-
-## Security
-
-| Area | Status | Notes |
-|---|---|---|
-| Authentication / JWT | **PASS** | HS256 pinned; `alg=none` rejected; token-version invalidation; expiry handled |
-| Password storage / reset | **PASS** | bcrypt cost 10; single-use hashed reset tokens; sessions revoked on reset |
-| Login abuse controls | **PASS** | IP+account and account-wide limiters; decoy bcrypt compare hides account existence |
-| RBAC | **PASS** | Roles + permission groups enforced server-side; nav gating tested |
-| Tenant isolation | **PASS** | Record-level checks on every ID endpoint; create paths stamp tenant; 23 regression tests |
-| Customer data access | **PASS** | Portal users can only read their own customer, invoices, tickets |
-| Mass assignment | **PASS** | Allow-lists on customers/invoices/tickets/jobs |
-| Input validation | **PASS** | JSON limits, status/plan/amount validation, 400/413/404 semantics |
-| SQL injection | **PASS** | Prepared statements only in SQLite layer |
-| XSS | **PASS** | No `dangerouslySetInnerHTML`; React escaping; CSP not set (see limitations) |
-| CORS / proxy trust | **PASS** | Same-origin by default in production; `TRUST_PROXY` is a hop count |
-| Sensitive exposure | **PASS** | Passwords/tokens masked or omitted in every response |
-| Audit logging | **PASS** | Mutations recorded; suspension + reset-email failures logged |
-| Financial integrity | **PASS** | Payment bounds, 409 on settled invoice, deletion guards |
-
-Known limitations: bearer tokens live in `localStorage` (XSS impact), no CSP/hSTS at the app layer (set at nginx), in-memory rate-limit buckets per process, and JSON store writes are whole-file (single-writer).
-
-## Database & data protection
+## Database & integrity — PASS (with documented limits)
 
 | Item | Status | Notes |
 |---|---|---|
-| Schema + FKs + indexes | **PASS** | SQLite migrations, FK enforcement, integrity check |
-| Migration safety | **PASS** | Test builds a pre-tenancy DB, preserves ids/amounts, second migration is a no-op |
-| Transactional migrations | **PASS** | Each migration wrapped in BEGIN/COMMIT with rollback |
-| Backup / verify / restore | **PASS** | Checksums; restore takes a pre-restore snapshot; drilled on a disposable copy |
-| Preserve production data | **PASS** | Tests use `mkdtemp` copies; no real data modified in this work |
-| Postgres cutover | **NOT TESTED** | JSON+SQLite architecture retained; documented roadmap only |
+| Atomic JSON writes | **PASS** | temp file + fsync + rename, mode 0600; failed mutations never hit disk |
+| Corrupt database handling | **PASS** | quarantined as `db.json.corrupt-*`, never reseeded (test) |
+| Migration checksums | **PASS** | SHA-256 per migration, drift aborts startup (test) |
+| Payment idempotency / overpay | **PASS** | 6 API tests; replay returns original payment |
+| Backup / restore drills | **PASS** | previous suite retained |
+| PostgreSQL support | **NOT IMPLEMENTED** | no code, no claims — roadmap only |
+| Multi-process JSON writes | **NOT IMPLEMENTED** | single-writer architecture; SQLite is the shared store |
 
-## Modules
+## Rate limiting — PASS (SQLite multi-instance)
 
-| Area | Status | Notes |
-|---|---|---|
-| Dashboard / analytics | **PASS** | Role-aware KPIs, charts, technician/support focus cards |
-| Customers / packages | **PASS** | CRUD, plan changes, bulk actions, history |
-| Billing / invoices / payments | **PASS** | Generation, partial payments, balances, print view, reminders |
-| Tickets / field jobs | **PASS** | Assignment, status flows, ownership checks |
-| CRM / leads | **PASS** | Pipeline stages, conversion to subscriber |
-| Inventory / warehouse | **PASS** | Stock, assignment, stats |
-| Finance / P&L | **PASS** | Expenses → monthly P&L |
-| Reports / audit / search | **PASS** | Date-range reports, global search, audit trail |
-| IPAM | **PASS** | Pools, allocations, conflict-safe unique IPs |
-| Multi-tenant / branches | **PASS** | Tenant-scoped reads/writes + tests; branch field support |
-| Customer portal | **PASS** | Own data, invoices, tickets, password change |
-| Automation (suspend/reconnect) | **PASS** | Grace policy, dry runs, scheduler, audit, payment reconnect |
-| MikroTik RouterOS | **BLOCKED** | Real binary API client implemented; no router to verify against |
-| FreeRADIUS | **BLOCKED** | radcheck/radreply/radacct provisioning implemented; no NAS/live server |
-| SMTP | **BLOCKED** | Real client + STARTTLS; needs credentials to deliver externally |
-| SMS (Twilio) | **BLOCKED** | Real REST adapter + tests against mocks; needs account SID/token |
-| WhatsApp Cloud API | **BLOCKED** | Real Graph API adapter + tests; needs phone ID/token |
-| OLT / ONU / GPON | **BLOCKED** | Contract documented only — vendor hardware required |
-| Payment gateway | **BLOCKED** | Manual/portal ledger only; no merchant account supplied |
-| Employee HR / attendance | **BLOCKED** | Not implemented; staff + permissions exist |
-| Barcode/QR inventory labels, PDF export | **NOT TESTED** | Out of scope in this pass |
+Memory (single instance) and SQLite (atomic UPSERT across instances) stores; login, password reset, payments, reminders, integration tests limited. Tests cover cross-instance limits, spoofed `X-Forwarded-For`, and per-account buckets. Redis: **NOT IMPLEMENTED** (documented as a drop-in third store).
 
-## Frontend
+## Tenant isolation — PASS
 
-Full-route smoke was executed against the live API in a jsdom browser for all 24 authenticated routes plus the portal: every page rendered with real data, no console errors; technician/support navigation gating verified; dark-mode toggle persisted. The harness is intentionally not committed (it needs a running server). Component tests cover the same permission logic statically.
+23-test suite retained; new `server/tenant.extra.test.js` (7) covers staff directory scoping, cross-tenant user writes (404), super-admin minting/promotion (403), `tenantId`/`tokenVersion`/password mass assignment, caller-tenant stamping, and audit-log isolation including logins.
 
-## Remaining blockers
+## Testing & CI
 
-1. **Server/VPS access, DNS, TLS** — deployment cannot be executed from this sandbox; `docs/DEPLOYMENT.md` is the runbook.
-2. **MikroTik / FreeRADIUS / OLT hardware** — verification requires reachable devices.
-3. **SMTP / Twilio / WhatsApp / payment-gateway credentials** — adapters are implemented and fail honestly without them.
-4. **Postgres and HR/attendance** — designed but not implemented; no claims made.
+`npm test` **161/161**, `npm run test:client` **40/40**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
-## Reproduce
+- CI: [run 52420717521](https://github.com/harissaeed030/isp-arena/actions/runs/52420717521) — all steps green on `3d97c2b`.
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): **161/161**, client 40/40, build OK.
+- A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
 
-```bash
-npm ci && npm --prefix client ci --legacy-peer-deps
-npm run migrate && npm test && npm run test:client
-npm run build && npm run preflight
-```
+## Module classification (unchanged unless noted)
+
+PASS: auth/sessions, RBAC, tenant isolation, customers, billing/invoices/payments, tickets, jobs, inventory, leads, expenses/P&L, reports, audit, IPAM, automation, portal, backups, SMTP client, MikroTik client, RADIUS provisioning, SMS/WhatsApp adapters, multi-tenant/branch core.
+BLOCKED (hardware/credentials): MikroTik live device, FreeRADIUS NAS, OLT/GPON, SMTP delivery, Twilio, WhatsApp, payment gateway.
+NOT IMPLEMENTED: PostgreSQL, Redis rate-limit store, HR/attendance.
+NOT TESTED: live provider delivery, real hardware, browser E2E on physical devices, load/performance.
+
+## Known limitations
+
+Tokens remain in `localStorage` only for legacy clients (the SPA no longer writes them). Inline styles are allowed in CSP by necessity. Rate limiting with `RATE_LIMIT_STORE=memory` is per process. JSON persistence is single-writer; only the SQLite core is safe for multi-instance operation. No app-layer hSTS outside production.

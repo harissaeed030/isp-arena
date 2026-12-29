@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
@@ -61,17 +62,34 @@ function readDB() {
     if (backfillDefaults(db)) changed = true;
     if (changed) writeDB(db);
     return db;
-  } catch {
-    const { buildSeed } = require('./seed');
-    const seed = buildSeed();
-    writeDB(seed);
-    return seed;
+  } catch (err) {
+    // Never overwrite a database we failed to parse: that converts a recoverable
+    // corruption (or a bad deploy) into silent data loss. Move it aside and fail
+    // loudly so an operator can restore a verified backup.
+    const quarantine = `${DB_FILE}.corrupt-${Date.now()}`;
+    try { fs.renameSync(DB_FILE, quarantine); } catch { /* keep original if rename fails */ }
+    throw new Error(
+      `Database file is unreadable (${err.message}). It was moved to ${quarantine} instead of being replaced with seed data. Restore a verified backup with "node server/cli.js restore".`
+    );
   }
 }
 
+// Atomic replace: write a private temp file, fsync it, then rename over the live
+// file. A crash mid-write can no longer leave a truncated database behind.
 function writeDB(db) {
   ensureDir();
-  fs.writeFileSync(DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+  const payload = JSON.stringify(db, null, 2);
+  const tmp = `${DB_FILE}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  let fd;
+  try {
+    fd = fs.openSync(tmp, 'w', 0o600);
+    fs.writeFileSync(fd, payload, 'utf8');
+    fs.fsyncSync(fd);
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  fs.renameSync(tmp, DB_FILE);
+  try { fs.chmodSync(DB_FILE, 0o600); } catch { /* best effort on exotic filesystems */ }
 }
 
 function updateDB(mutator) {

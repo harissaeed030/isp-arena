@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
-import { api, getToken, setToken } from '../lib/api';
+import { api, setToken } from '../lib/api';
 
 const AuthContext = createContext(null);
 
@@ -8,13 +8,13 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   const loadMe = useCallback(async () => {
-    if (!getToken()) { setUser(null); setLoading(false); return; }
     try {
       const { user } = await api.get('/auth/me');
       setUser(user);
+      setToken(null); // drop any legacy localStorage token now that cookies work
     } catch {
-      setToken(null);
       setUser(null);
+      setToken(null);
     } finally {
       setLoading(false);
     }
@@ -23,13 +23,19 @@ export function AuthProvider({ children }) {
   useEffect(() => { loadMe(); }, [loadMe]);
 
   const login = async (email, password) => {
+    // The server sets HttpOnly session + readable CSRF cookies; the token in the
+    // body is not persisted by the browser client.
     const data = await api.post('/auth/login', { email, password });
-    setToken(data.token);
+    setToken(null);
     setUser(data.user);
     return data.user;
   };
 
-  const logout = () => { setToken(null); setUser(null); };
+  const logout = async () => {
+    try { await api.post('/auth/logout', {}); } catch { /* already signed out */ }
+    setToken(null);
+    setUser(null);
+  };
 
   return (
     <AuthContext.Provider value={{ user, loading, login, logout, refresh: loadMe }}>

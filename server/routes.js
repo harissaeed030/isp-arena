@@ -1,8 +1,13 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
-const { signToken, authRequired, requireRole } = require('./middleware/auth');
-const { loginLimiter, loginEmailLimiter } = require('./middleware/security');
+const {
+  signToken, authRequired, requireRole, setSessionCookies, clearSessionCookies,
+  CSRF_COOKIE, CSRF_HEADER,
+} = require('./middleware/auth');
+const {
+  loginLimiter, loginEmailLimiter, rateLimit,
+} = require('./middleware/security');
 const { permissionsFor, scopeFor, inScope } = require('./tenancy');
 const suspender = require('./services/suspender');
 const mailer = require('./services/mailer');
@@ -26,6 +31,15 @@ function scoped(list, req) {
   return list;
 }
 const DEFAULT_TENANT_ID = 'tnt_default';
+
+const IDEMPOTENCY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+// Returns null (absent), a validated key string, or { invalid: true }.
+function idempotencyKeyOf(body) {
+  const raw = body?.idempotencyKey;
+  if (raw === undefined || raw === null || raw === '') return null;
+  if (typeof raw !== 'string' || !IDEMPOTENCY_RE.test(raw)) return { invalid: true };
+  return raw;
+}
 
 // Records created before tenancy (or by system jobs) belong to the default tenant.
 function recordTenant(rec) {
@@ -67,6 +81,20 @@ function enrichCustomer(db, c) {
 // so response timing does not reveal whether an account exists.
 const DUMMY_PASSWORD_HASH = bcrypt.hashSync('isp-arena-timing-guard', 10);
 
+const paymentLimiter = rateLimit({
+  windowMs: 60_000,
+  max: 30,
+  keyFn: (req) => `payment:${req.user?.id || req.ip}`,
+  message: 'Too many payment attempts. Please wait a minute.',
+});
+
+const passwordLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  max: 10,
+  keyFn: (req) => `pwd:${req.ip}:${String(req.body?.email || req.body?.token || '').toLowerCase()}`,
+  message: 'Too many password requests. Please wait and try again.',
+});
+
 router.post('/auth/login', loginLimiter, loginEmailLimiter, (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required.' });
@@ -78,11 +106,15 @@ router.post('/auth/login', loginLimiter, loginEmailLimiter, (req, res) => {
   }
   if (!bcrypt.compareSync(password, user.password)) return res.status(401).json({ error: 'Invalid email or password.' });
   if (user.active === false) return res.status(403).json({ error: 'Account disabled. Contact admin.' });
+  req.auditTenantId = user.tenantId || null; // audit the login under the real tenant
   const token = signToken(user);
   try {
     require('./db/sqlite').getDB().prepare('INSERT INTO sessions (id, user_id, tenant_id, token_version, ip, user_agent, created_at) VALUES (?,?,?,?,?,?,?)')
       .run(`ses_${Date.now().toString(36)}`, user.id, user.tenantId || null, user.tokenVersion || 0, req.ip, String(req.headers['user-agent'] || '').slice(0, 200), new Date().toISOString());
   } catch { /* SQLite optional */ }
+  // HttpOnly session cookie + CSRF token (the bearer token stays for API clients
+  // and is no longer persisted by the SPA).
+  setSessionCookies(res, token);
   res.json({
     token,
     user: {
@@ -108,6 +140,32 @@ router.get('/auth/me', authRequired, (req, res) => {
 });
 
 // ---------- session management ----------
+// Clears the browser session cookies. `all: true` additionally revokes every token
+// for the account (any other device is signed out on its next request).
+router.post('/auth/logout', authRequired, (req, res) => {
+  if (req.body?.all === true) {
+    updateDB((db) => {
+      const u = db.users.find((x) => x.id === req.user.id);
+      if (u) u.tokenVersion = (u.tokenVersion || 0) + 1;
+    });
+  }
+  clearSessionCookies(res);
+  res.json({ ok: true });
+});
+
+// SPA bootstrap: sets/returns the double-submit token for an existing cookie session.
+router.get('/auth/csrf', authRequired, (req, res) => {
+  const token = crypto.randomBytes(24).toString('hex');
+  res.cookie(CSRF_COOKIE, token, {
+    httpOnly: false,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: process.env.COOKIE_SAMESITE || 'lax',
+    path: '/',
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  });
+  res.json({ csrfToken: token, header: CSRF_HEADER });
+});
+
 router.post('/auth/logout-all', authRequired, (req, res) => {
   updateDB((db) => {
     const u = db.users.find((x) => x.id === req.user.id);
@@ -117,7 +175,7 @@ router.post('/auth/logout-all', authRequired, (req, res) => {
 });
 
 // ---------- password reset ----------
-router.post('/auth/forgot-password', async (req, res) => {
+router.post('/auth/forgot-password', passwordLimiter, async (req, res) => {
   const email = String(req.body?.email || '').toLowerCase();
   const generic = { ok: true, message: 'If that address exists, a reset link has been sent.' };
   if (!email) return res.status(400).json({ error: 'Email is required.' });
@@ -175,7 +233,7 @@ router.post('/auth/forgot-password', async (req, res) => {
   });
 });
 
-router.post('/auth/reset-password', (req, res) => {
+router.post('/auth/reset-password', passwordLimiter, (req, res) => {
   const { token, newPassword } = req.body || {};
   if (!token || !newPassword) return res.status(400).json({ error: 'token and newPassword are required.' });
   if (String(newPassword).length < 8) return res.status(400).json({ error: 'Password must be at least 8 characters.' });
@@ -479,9 +537,15 @@ router.post('/invoices', authRequired, requireRole('admin', 'manager'), (req, re
 
 router.put('/invoices/:id/pay', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const { amount, method } = req.body || {};
+  const idempotencyKey = idempotencyKeyOf(req.body);
+  if (idempotencyKey?.invalid) return res.status(400).json({ error: 'idempotencyKey must be 8-128 characters (A-Z, 0-9, _ or -).' });
   const before = readDB();
   const existing = before.invoices.find((x) => x.id === req.params.id);
   if (!existing || !canAccessTenant(req, existing)) return res.status(404).json({ error: 'Invoice not found.' });
+  if (idempotencyKey) {
+    const prior = before.payments.find((p) => p.idempotencyKey === idempotencyKey && p.invoiceId === existing.id);
+    if (prior) return res.json({ ...existing, payment: prior, replayed: true });
+  }
   if (existing.status === 'paid') return res.status(409).json({ error: 'Invoice is already fully paid.' });
 
   const outstanding = Math.round((existing.amount - (existing.paidAmount || 0)) * 100) / 100;
@@ -492,13 +556,19 @@ router.put('/invoices/:id/pay', authRequired, requireRole('admin', 'manager', 's
   const updated = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === req.params.id);
     if (!inv) return null;
+    // Re-validate inside the write so a concurrent settle cannot be overpaid.
+    const remaining = Math.round((inv.amount - (inv.paidAmount || 0)) * 100) / 100;
+    if (remaining <= 0) return { conflict: 'paid' };
+    if (pay - remaining > 0.009) return { conflict: 'overpay', remaining };
     inv.paidAmount = Math.round(((inv.paidAmount || 0) + pay) * 100) / 100;
     inv.method = method || inv.method || 'Cash';
     inv.status = inv.paidAmount >= inv.amount ? 'paid' : 'pending';
-    db.payments.push({ id: uid('pay'), invoiceId: inv.id, customerId: inv.customerId, amount: pay, method: inv.method, date: new Date().toISOString().slice(0, 10), reference: `TXN${Math.floor(Math.random() * 900000 + 100000)}`, tenantId: recordTenant(inv), recordedBy: req.user.id });
+    db.payments.push({ id: uid('pay'), invoiceId: inv.id, customerId: inv.customerId, amount: pay, method: inv.method, date: new Date().toISOString().slice(0, 10), reference: `TXN${Math.floor(Math.random() * 900000 + 100000)}`, tenantId: recordTenant(inv), recordedBy: req.user.id, idempotencyKey: idempotencyKey || undefined });
     return inv;
   });
   if (!updated) return res.status(404).json({ error: 'Invoice not found.' });
+  if (updated.conflict === 'paid') return res.status(409).json({ error: 'Invoice is already fully paid.' });
+  if (updated.conflict === 'overpay') return res.status(400).json({ error: `Payment exceeds the outstanding balance of ${updated.remaining}.` });
   const reactivation = suspender.maybeReactivateAfterPayment(updated.customerId, req.user.email);
   res.json({ ...updated, autoReactivated: Boolean(reactivation.reactivated) });
 });
@@ -534,23 +604,51 @@ router.get('/payments', authRequired, (req, res) => {
   list.sort((a, b) => b.date.localeCompare(a.date));
   res.json(paginate(list, req));
 });
-router.post('/payments', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
+router.post('/payments', paymentLimiter, authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
   const b = req.body || {};
   if (!b.invoiceId || !b.amount) return res.status(400).json({ error: 'invoiceId and amount required.' });
+  const idempotencyKey = idempotencyKeyOf(b);
+  if (idempotencyKey?.invalid) return res.status(400).json({ error: 'idempotencyKey must be 8-128 characters (A-Z, 0-9, _ or -).' });
+  const amount = Number(b.amount);
+  if (!Number.isFinite(amount) || amount <= 0) return res.status(400).json({ error: 'amount must be greater than zero.' });
+
   const preCheck = readDB();
   const targetInvoice = preCheck.invoices.find((x) => x.id === b.invoiceId);
   if (!targetInvoice || !canAccessTenant(req, targetInvoice)) return res.status(404).json({ error: 'Invoice not found.' });
-  if (!Number.isFinite(Number(b.amount)) || Number(b.amount) <= 0) return res.status(400).json({ error: 'amount must be greater than zero.' });
+  if (idempotencyKey) {
+    const prior = preCheck.payments.find((p) => p.idempotencyKey === idempotencyKey);
+    if (prior && prior.invoiceId === b.invoiceId) return res.status(200).json({ ...prior, replayed: true });
+  }
+  const outstanding = Math.round((targetInvoice.amount - (targetInvoice.paidAmount || 0)) * 100) / 100;
+  if (targetInvoice.status === 'paid' || outstanding <= 0) return res.status(409).json({ error: 'Invoice is already fully paid.' });
+  if (amount - outstanding > 0.009) return res.status(400).json({ error: `Payment exceeds the outstanding balance of ${outstanding}.` });
+
   const created = updateDB((db) => {
     const inv = db.invoices.find((x) => x.id === b.invoiceId);
-    if (!inv) return null;
-    const pay = { id: uid('pay'), invoiceId: b.invoiceId, customerId: inv.customerId, amount: Number(b.amount), method: b.method || 'Cash', date: b.date || new Date().toISOString().slice(0, 10), reference: b.reference || `TXN${Math.floor(Math.random() * 900000 + 100000)}`, tenantId: recordTenant(inv) };
+    if (!inv) return { error: 'not_found' };
+    if (idempotencyKey) {
+      const prior = db.payments.find((p) => p.idempotencyKey === idempotencyKey);
+      if (prior) return { replay: prior };
+    }
+    const remaining = Math.round((inv.amount - (inv.paidAmount || 0)) * 100) / 100;
+    if (remaining <= 0) return { error: 'paid' };
+    if (amount - remaining > 0.009) return { error: 'overpay', remaining };
+    const pay = {
+      id: uid('pay'), invoiceId: b.invoiceId, customerId: inv.customerId, amount,
+      method: b.method || 'Cash', date: b.date || new Date().toISOString().slice(0, 10),
+      reference: b.reference || `TXN${Math.floor(Math.random() * 900000 + 100000)}`,
+      tenantId: recordTenant(inv), recordedBy: req.user.id,
+      idempotencyKey: idempotencyKey || undefined,
+    };
     db.payments.push(pay);
-    inv.paidAmount = (inv.paidAmount || 0) + pay.amount;
+    inv.paidAmount = Math.round(((inv.paidAmount || 0) + pay.amount) * 100) / 100;
     inv.status = inv.paidAmount >= inv.amount ? 'paid' : 'pending';
     return pay;
   });
-  if (!created) return res.status(404).json({ error: 'Invoice not found.' });
+  if (created?.replay) return res.status(200).json({ ...created.replay, replayed: true });
+  if (created?.error === 'not_found') return res.status(404).json({ error: 'Invoice not found.' });
+  if (created?.error === 'paid') return res.status(409).json({ error: 'Invoice is already fully paid.' });
+  if (created?.error === 'overpay') return res.status(400).json({ error: `Payment exceeds the outstanding balance of ${created.remaining}.` });
   res.status(201).json(created);
 });
 
@@ -868,18 +966,25 @@ router.delete('/notifications/:id', authRequired, (req, res) => {
 // ---------- users ----------
 router.get('/users', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
-  res.json(db.users.map(({ password, ...u }) => u));
+  // Tenant admins see their own staff only; super admins see the platform.
+  const visible = scoped(db.users, req);
+  res.json(visible.map(({ password, ...u }) => u));
 });
+const ASSIGNABLE_ROLES = ['admin', 'manager', 'support', 'technician', 'customer'];
 router.post('/users', authRequired, requireRole('admin'), (req, res) => {
   const b = req.body || {};
   if (!b.name || !b.email || !b.password || !b.role) return res.status(400).json({ error: 'name, email, password, role required.' });
+  if (!ASSIGNABLE_ROLES.includes(b.role)) {
+    return res.status(403).json({ error: 'Only a platform owner can create super admins.' });
+  }
   const created = updateDB((db) => {
     if (db.users.some((u) => u.email.toLowerCase() === b.email.toLowerCase())) return null;
     const u = {
       id: uid('usr'), name: b.name, email: b.email, password: bcrypt.hashSync(b.password, 10), role: b.role,
       avatar: b.name.split(' ').map((w) => w[0]).join('').slice(0, 2).toUpperCase(),
       customerId: b.customerId || null, active: true, createdAt: new Date().toISOString().slice(0, 10),
-      tenantId: b.tenantId || req.user.tenantId || 'tnt_default',
+      // A tenant admin can only create staff inside their own tenant.
+      tenantId: req.user.role === 'super_admin' ? (b.tenantId || req.user.tenantId || 'tnt_default') : (req.user.tenantId || 'tnt_default'),
       branchId: b.branchId || req.user.branchId || 'brn_main',
       permissions: Array.isArray(b.permissions) ? b.permissions : [],
       deniedPermissions: Array.isArray(b.deniedPermissions) ? b.deniedPermissions : [],
@@ -892,13 +997,35 @@ router.post('/users', authRequired, requireRole('admin'), (req, res) => {
   if (!created) return res.status(400).json({ error: 'Email already exists.' });
   res.status(201).json(created);
 });
+const USER_EDITABLE = ['name', 'email', 'avatar', 'active', 'branchId', 'permissions', 'deniedPermissions', 'customerId', 'notes'];
+const USER_ADMIN_ONLY = ['role', 'tenantId'];
+
 router.put('/users/:id', authRequired, requireRole('admin'), (req, res) => {
+  const before = readDB();
+  const target = before.users.find((x) => x.id === req.params.id);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  if (!canAccessTenant(req, target)) return res.status(404).json({ error: 'User not found.' });
+
+  const b = req.body || {};
+  if (b.role !== undefined && !ASSIGNABLE_ROLES.includes(b.role)) {
+    return res.status(403).json({ error: 'Only a platform owner can assign that role.' });
+  }
+  if (b.tenantId !== undefined && b.tenantId !== target.tenantId && req.user.role !== 'super_admin') {
+    return res.status(403).json({ error: 'Only a platform owner can move staff between tenants.' });
+  }
+  if (b.tokenVersion !== undefined || b.password !== undefined) {
+    return res.status(400).json({ error: 'tokenVersion and password cannot be set here. Use the reset-password flow.' });
+  }
+
   const updated = updateDB((db) => {
     const u = db.users.find((x) => x.id === req.params.id);
     if (!u) return null;
-    const { password, ...rest } = req.body || {};
-    Object.assign(u, rest); delete u.id;
-    if (password) u.password = bcrypt.hashSync(password, 10);
+    for (const key of USER_EDITABLE) if (b[key] !== undefined) u[key] = b[key];
+    for (const key of USER_ADMIN_ONLY) {
+      if (b[key] === undefined) continue;
+      if (req.user.role !== 'super_admin' && key === 'tenantId') continue;
+      u[key] = b[key];
+    }
     const { password: _p, ...safe } = u;
     return safe;
   });
@@ -1361,7 +1488,10 @@ router.delete('/expenses/:id', authRequired, requireRole('admin', 'manager'), (r
 // ---------- audit log ----------
 router.get('/audit', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
-  let list = [...(db.auditLog || [])];
+  // Audit entries carry the actor's tenant; legacy rows default to the HQ tenant.
+  let list = req.user.role === 'super_admin'
+    ? [...(db.auditLog || [])]
+    : (db.auditLog || []).filter((a) => (a.tenantId || 'tnt_default') === (req.user.tenantId || 'tnt_default'));
   if (req.query.role) list = list.filter((a) => a.role === req.query.role);
   const q = (req.query.q || '').toLowerCase();
   if (q) list = list.filter((a) => (a.userName || '').toLowerCase().includes(q) || (a.action || '').toLowerCase().includes(q) || (a.path || '').toLowerCase().includes(q));

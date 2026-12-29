@@ -13,7 +13,25 @@ else is optional.
 
 Node **≥ 22.22.2** (`node:sqlite` + the test toolchain). The Dockerfile uses `node:22-bookworm-slim`; `.nvmrc` pins the LTS line for local work.
 
-## 0.1 Preflight (always)
+## 0.1 Environment variables
+
+| Variable | Production | Purpose |
+|---|---|---|
+| `NODE_ENV` | `production` | enables secure cookies, HSTS, strict frame policy |
+| `JWT_SECRET` | **required** | ≥16 chars; startup fails without it |
+| `JWT_EXPIRES_IN` | optional | session lifetime (default `7d`) |
+| `COOKIE_SECURE` / `COOKIE_SAMESITE` | optional | override cookie flags |
+| `CORS_ORIGINS` | if SPA on another origin | comma-separated allowlist (credentials enabled) |
+| `FRAME_ANCESTORS` | if embedded | CSP `frame-ancestors` value |
+| `TRUST_PROXY` | `1` behind nginx | number of trusted hops; never `true` |
+| `RATE_LIMIT_STORE` | `sqlite` for multi-instance | shared counters |
+| `JSON_BODY_LIMIT` | optional | request body cap (default `1mb`) |
+| `ISP_DATA_DIR` / `ISP_DB_FILE` / `ISP_SQLITE_PATH` | optional | data locations |
+| `SMTP_*`, `TWILIO_*`, `WHATSAPP_*` | optional | integrations; absent = disabled |
+
+Secrets are never logged or returned by the API (tokens are masked).
+
+## 0.2 Preflight (always)
 
 ```bash
 npm ci && npm ci --prefix client

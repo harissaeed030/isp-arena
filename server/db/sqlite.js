@@ -57,25 +57,50 @@ function ensureMigrationTable() {
   d.exec(`CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     name TEXT NOT NULL,
-    applied_at TEXT NOT NULL
+    applied_at TEXT NOT NULL,
+    checksum TEXT
   );`);
+  // Upgrade databases created before checksums were tracked.
+  const columns = d.prepare('PRAGMA table_info(schema_migrations)').all().map((c) => c.name);
+  if (!columns.includes('checksum')) d.exec('ALTER TABLE schema_migrations ADD COLUMN checksum TEXT');
+}
+
+function migrationVersion(file) {
+  return parseInt(file.split('_')[0], 10);
 }
 
 /** Apply pending migrations in filename order. Fully idempotent. */
 function migrate({ silent = false } = {}) {
   const d = getDB();
   ensureMigrationTable();
-  const applied = new Set(d.prepare('SELECT version FROM schema_migrations').all().map((r) => r.version));
+  const rows = d.prepare('SELECT version, name, checksum FROM schema_migrations').all();
+  const applied = new Set(rows.map((r) => r.version));
+  const files = listMigrationFiles();
   const results = [];
-  for (const file of listMigrationFiles()) {
-    const version = parseInt(file.split('_')[0], 10);
+
+  // Drift detection: an applied migration's file must not change underneath us.
+  for (const row of rows) {
+    const file = files.find((f) => migrationVersion(f) === row.version);
+    if (!file) throw new Error(`Migration ${row.version} (${row.name}) is recorded as applied but its file is missing. Refusing to continue.`);
+    const hash = checksumFile(path.join(MIGRATIONS_DIR, file));
+    if (row.checksum && row.checksum !== hash) {
+      throw new Error(`Migration ${row.name} changed after being applied (checksum mismatch). Add a new migration instead of editing history.`);
+    }
+    if (!row.checksum) {
+      d.prepare('UPDATE schema_migrations SET checksum = ? WHERE version = ?').run(hash, row.version);
+    }
+  }
+
+  for (const file of files) {
+    const version = migrationVersion(file);
     if (Number.isNaN(version) || applied.has(version)) continue;
     const sql = fs.readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8');
+    const checksum = checksumFile(path.join(MIGRATIONS_DIR, file));
     d.exec('BEGIN');
     try {
       d.exec(sql);
-      d.prepare('INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)')
-        .run(version, file, new Date().toISOString());
+      d.prepare('INSERT INTO schema_migrations (version, name, applied_at, checksum) VALUES (?, ?, ?, ?)')
+        .run(version, file, new Date().toISOString(), checksum);
       d.exec('COMMIT');
       results.push({ version, file, applied: true });
       if (!silent) console.log(`migration applied: ${file}`);
@@ -90,7 +115,7 @@ function migrate({ silent = false } = {}) {
 function schemaStatus() {
   const d = getDB();
   const tables = d.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all().map((r) => r.name);
-  const applied = d.prepare('SELECT version, name, applied_at FROM schema_migrations ORDER BY version').all();
+  const applied = d.prepare('SELECT version, name, applied_at, checksum FROM schema_migrations ORDER BY version').all();
   const counts = {};
   for (const t of tables) {
     try { counts[t] = d.prepare(`SELECT COUNT(*) AS c FROM "${t}"`).get().c; } catch { counts[t] = null; }

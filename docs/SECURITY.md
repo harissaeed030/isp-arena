@@ -65,6 +65,22 @@
 - Unknown emails still run a bcrypt comparison against a decoy hash, so response timing does not
   reveal whether an account exists.
 
+## Sessions and CSRF
+
+Browser sessions use an `HttpOnly`, `Secure`-in-production, `SameSite=Lax` cookie; the SPA never persists a bearer token. Cookie-authenticated mutations require a double-submit `X-CSRF-Token` and a same-origin `Origin`; bearer clients are exempt. Every JWT has a random `jti`, `tokenVersion` revokes all devices, and logout clears cookies. Full details: [AUTHENTICATION.md](AUTHENTICATION.md).
+
+## Content Security Policy
+
+`default-src 'self'`; `script-src 'self'` (no inline scripts, no eval); `object-src 'none'`; `base-uri 'self'`; `form-action 'self'`; `frame-ancestors` is `'none'` in production unless `FRAME_ANCESTORS` is set. Inline **styles** are allowed because React style attributes (progress bars, Recharts) require them; Google Fonts is the only allowed third-party style/font origin. HSTS is added in production. Verified by `server/session.test.js` and the client XSS test.
+
+## Rate limiting
+
+Counters live behind a store abstraction: in-process memory (single instance) or SQLite (`RATE_LIMIT_STORE=sqlite`) with an atomic UPSERT so multiple processes sharing the database enforce one limit. Login, account-wide login, password reset, payments, reminders and integration tests are limited; IP keys trust the proxy only up to `TRUST_PROXY` hops.
+
+## Staff directory and audit isolation
+
+`GET /users` is tenant-scoped and `PUT /users/:id` uses an allow-list with tenant ownership checks; tenant admins cannot create/promote `super_admin`, move staff between tenants, or write `tokenVersion`/password hashes. Audit rows carry the actor's tenant (including logins) and are filtered for everyone except the platform owner.
+
 ## Record-level authorization
 
 Every ID-based endpoint resolves the stored record before acting: customers, invoices, tickets, jobs and reminders all verify tenant (and, for portal users, ownership) and return **404** for out-of-scope IDs so resources cannot be enumerated. List endpoints filter portal customers to their own record.
