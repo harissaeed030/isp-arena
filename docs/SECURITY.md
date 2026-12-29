@@ -65,6 +65,16 @@
 - Unknown emails still run a bcrypt comparison against a decoy hash, so response timing does not
   reveal whether an account exists.
 
+## Record-level authorization
+
+Every ID-based endpoint resolves the stored record before acting: customers, invoices, tickets, jobs and reminders all verify tenant (and, for portal users, ownership) and return **404** for out-of-scope IDs so resources cannot be enumerated. List endpoints filter portal customers to their own record.
+
+Update endpoints use explicit allow-lists (`CUSTOMER_EDITABLE`, `INVOICE_EDITABLE`, `TICKET_EDITABLE`, `JOB_EDITABLE`); `tenantId`, `branchId`, `id`, `balance` and `suspensionSource` cannot be written from a request body. New records are stamped with the caller's tenant, so a tenant admin's data never lands in the default tenant.
+
+Payments are validated (positive, rounded, never above the outstanding balance, 409 once settled). Deleting a subscriber with invoices or payments is refused (409) and bulk delete reports skipped rows, so financial history cannot be destroyed through the UI or API.
+
+JWT verification pins `HS256`; `alg=none` and foreign algorithm families are rejected before any database lookup. A 23-test regression suite (`server/security.test.js`) covers each of these behaviours.
+
 ## Suspension safety
 
 Automated suspension marks `customer.suspensionSource = "automation"`. Only those customers are

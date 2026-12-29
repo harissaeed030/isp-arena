@@ -27,6 +27,11 @@ export default function Integrations() {
   const [smtpTest, setSmtpTest] = useState(null);
   const [smtpBusy, setSmtpBusy] = useState(false);
   const [mailTo, setMailTo] = useState('');
+  const [smsForm, setSmsForm] = useState({ provider: 'twilio', accountSid: '', apiKey: '', senderId: '' });
+  const [waForm, setWaForm] = useState({ phoneId: '', token: '' });
+  const [notifyTo, setNotifyTo] = useState('');
+  const [notifyResult, setNotifyResult] = useState(null);
+  const [notifyBusy, setNotifyBusy] = useState(false);
 
   const canManage = hasPerm(user, 'integrations.manage');
 
@@ -85,6 +90,25 @@ export default function Integrations() {
     } catch (e) {
       setSmtpTest({ ok: false, error: e.message, stage: e.stage || 'unknown' });
     } finally { setSmtpBusy(false); }
+  };
+  const saveSms = async () => {
+    setErr(''); setMsg(''); setNotifyBusy(true);
+    try { await api.put('/integrations/sms', smsForm); setMsg('SMS configuration saved.'); load(); }
+    catch (e) { setErr(e.message); } finally { setNotifyBusy(false); }
+  };
+  const saveWhatsapp = async () => {
+    setErr(''); setMsg(''); setNotifyBusy(true);
+    try { await api.put('/integrations/whatsapp', waForm); setMsg('WhatsApp configuration saved.'); load(); }
+    catch (e) { setErr(e.message); } finally { setNotifyBusy(false); }
+  };
+  const testChannel = async (channel) => {
+    setErr(''); setMsg(''); setNotifyBusy(true); setNotifyResult(null);
+    try {
+      const r = await api.post(`/integrations/${channel}/test`, { to: notifyTo });
+      setNotifyResult({ ok: true, channel, message: `Delivered (${r.id}) via ${r.provider}` });
+    } catch (e) {
+      setNotifyResult({ ok: false, channel, message: `Failed [${e.stage || 'unknown'}]: ${e.message}` });
+    } finally { setNotifyBusy(false); }
   };
   const createRadiusUser = async () => {
     try { await api.post('/radius/users', radForm); setRadModal(false); setRadForm({ username: '', password: '', profile: 'Home-20M', rateLimit: '20M/10M', staticIp: '' }); load(); }
@@ -256,6 +280,51 @@ export default function Integrations() {
           Password resets, invoice reminders and suspension notices use this server. When it is not configured those messages are never reported as sent.
         </p>
       </Card>
+
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2"><MessageSquare size={16} className="text-brand-600" /><h3 className="font-bold">SMS gateway (Twilio)</h3></div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Provider"><Input value={smsForm.provider} onChange={(e) => setSmsForm({ ...smsForm, provider: e.target.value })} disabled={!canManage} /></Field>
+            <Field label="Sender ID / from"><Input value={smsForm.senderId} onChange={(e) => setSmsForm({ ...smsForm, senderId: e.target.value })} placeholder="+15550001111" disabled={!canManage} /></Field>
+            <Field label="Account SID"><Input value={smsForm.accountSid} onChange={(e) => setSmsForm({ ...smsForm, accountSid: e.target.value })} placeholder="ACxxxxxxxx" disabled={!canManage} /></Field>
+            <Field label="Auth token" hint={data.sms.apiKey ? 'Leave blank to keep the stored token' : 'Stored server-side, never returned'}>
+              <Input type="password" value={smsForm.apiKey} onChange={(e) => setSmsForm({ ...smsForm, apiKey: e.target.value })} disabled={!canManage} />
+            </Field>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {canManage && <button className="btn-primary btn-sm" onClick={saveSms} disabled={notifyBusy}>Save</button>}
+            <button className="btn-ghost btn-sm" onClick={() => testChannel('sms')} disabled={notifyBusy || !data.sms.configured || !notifyTo}>Send test SMS</button>
+          </div>
+          <p className="mt-3 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-500 dark:bg-slate-950">
+            Calls the provider REST API directly. Without valid credentials the test reports the failure stage — nothing is queued or simulated.
+          </p>
+        </Card>
+
+        <Card className="p-5">
+          <div className="mb-3 flex items-center gap-2"><Wifi size={16} className="text-brand-600" /><h3 className="font-bold">WhatsApp Cloud API</h3></div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="Phone number ID"><Input value={waForm.phoneId} onChange={(e) => setWaForm({ ...waForm, phoneId: e.target.value })} disabled={!canManage} /></Field>
+            <Field label="Access token" hint={data.whatsapp.token ? 'Leave blank to keep the stored token' : 'Stored server-side, never returned'}>
+              <Input type="password" value={waForm.token} onChange={(e) => setWaForm({ ...waForm, token: e.target.value })} disabled={!canManage} />
+            </Field>
+            <div className="sm:col-span-2">
+              <Field label="Test recipient" hint="E.164 format, e.g. +923001234567">
+                <Input value={notifyTo} onChange={(e) => setNotifyTo(e.target.value)} placeholder="+923001234567" />
+              </Field>
+            </div>
+          </div>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {canManage && <button className="btn-primary btn-sm" onClick={saveWhatsapp} disabled={notifyBusy}>Save</button>}
+            <button className="btn-ghost btn-sm" onClick={() => testChannel('whatsapp')} disabled={notifyBusy || !data.whatsapp.configured || !notifyTo}>Send test message</button>
+          </div>
+          {notifyResult && (
+            <div className={`mt-3 rounded-lg px-3 py-2 text-xs ${notifyResult.ok ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-200' : 'bg-rose-50 text-rose-800 dark:bg-rose-900/30 dark:text-rose-200'}`}>
+              {notifyResult.channel.toUpperCase()}: {notifyResult.message}
+            </div>
+          )}
+        </Card>
+      </div>
 
       <Card className="p-5">
         <div className="mb-3 flex items-center gap-2"><ShieldCheck size={16} className="text-brand-600" /><h3 className="font-bold">RADIUS accounting (radacct)</h3></div>

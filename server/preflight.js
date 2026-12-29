@@ -49,8 +49,14 @@ function preflight({ env = process.env } = {}) {
     if (!sqlite.isAvailable()) warnings.push('SQLite (node:sqlite) is unavailable — tenants/IPAM/RADIUS/sessions fall back to JSON only.');
     else {
       const status = sqlite.schemaStatus();
-      info.migrations = { pending: status.pending || 0 };
-      if ((status.pending || 0) > 0) failures.push(`${status.pending} SQLite migration(s) pending — run "node server/cli.js migrate".`);
+      const migrationDir = path.join(__dirname, 'db', 'migrations');
+      const files = fs.existsSync(migrationDir)
+        ? fs.readdirSync(migrationDir).filter((f) => f.endsWith('.sql')).map((f) => parseInt(f, 10)).filter((v) => !Number.isNaN(v))
+        : [];
+      const appliedVersions = new Set((status.applied || []).map((a) => a.version));
+      const pending = files.filter((v) => !appliedVersions.has(v));
+      info.migrations = { applied: appliedVersions.size, pending: pending.length };
+      if (pending.length > 0) failures.push(`${pending.length} SQLite migration(s) pending — run "node server/cli.js migrate".`);
     }
   } catch (err) {
     warnings.push(`SQLite check skipped: ${err.message}`);

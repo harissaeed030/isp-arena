@@ -5,22 +5,39 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          # Node 22 is the supported LTS line for this app: node:sqlite ships from
+          # 22.5, and the client's jsdom 31 requires ^22.22.2 || ^24.15 || >=26.
+          # A major pin lets the runner take the newest 22.x patch release.
+          node-version: 22.x
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            client/package-lock.json
+
+      - name: Verify toolchain satisfies engines
+        run: |
+          node -v
+          npm -v
+          node -e "const [maj,min,pat]=process.versions.node.split('.').map(Number);const ok=maj>22||(maj===22&&(min>22||(min===22&&pat>=2)));if(!ok){console.error('Node '+process.version+' does not satisfy >=22.22.2');process.exit(1)}console.log('engine ok: >=22.22.2')"
 
       - name: Install API dependencies
-        run: npm ci --no-audit --no-fund || npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
 
       - name: Install client dependencies
-        run: npm --prefix client ci --no-audit --no-fund || npm --prefix client install --no-audit --no-fund
+        run: npm --prefix client ci --no-audit --no-fund --legacy-peer-deps
 
       - name: Apply database migrations
         run: npm run migrate

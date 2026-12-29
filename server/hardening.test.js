@@ -11,6 +11,14 @@ process.env.ISP_DB_FILE = path.join(tmpDir, 'db.json');
 const { createApp } = require('./app');
 const { rateLimit } = require('./middleware/security');
 
+// Serve a deterministic build directory so these tests do not depend on whether
+// the client has been built in this checkout (CI runs tests before the build).
+const distDir = path.join(tmpDir, 'dist');
+fs.mkdirSync(path.join(distDir, 'assets'), { recursive: true });
+fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><div id="root"></div>');
+fs.writeFileSync(path.join(distDir, 'assets', 'app-abc123.js'), 'console.log("bundle")');
+process.env.CLIENT_DIST = distDir;
+
 let server;
 let base;
 
@@ -69,11 +77,7 @@ test('the SPA shell is served with revalidation headers', async () => {
 });
 
 test('hashed assets are cached immutably', async () => {
-  const dist = path.join(__dirname, '..', 'client', 'dist', 'assets');
-  if (!fs.existsSync(dist)) return; // client not built in this environment
-  const file = fs.readdirSync(dist).find((f) => f.endsWith('.js'));
-  if (!file) return;
-  const asset = await fetch(`${base}/assets/${file}`);
+  const asset = await fetch(`${base}/assets/app-abc123.js`);
   assert.equal(asset.status, 200);
   assert.match(asset.headers.get('cache-control') || '', /immutable/);
 });

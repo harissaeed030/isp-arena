@@ -88,6 +88,12 @@ The background scheduler runs every `AUTOMATION_INTERVAL_MINUTES` (default 60) a
 
 Email delivery (password resets, reminders, notices) uses the SMTP server configured under **Integrations → Email (SMTP)**. Use **Test connection** and **Send test email** to prove the credentials work before enabling customer-facing mail. When SMTP is not configured, the app never reports a message as sent.
 
+## SMS and WhatsApp
+
+**Integrations → SMS gateway / WhatsApp Cloud API** accept real provider credentials (Twilio account SID + auth token + sender ID; Meta phone number ID + access token). Both have a *send test* action with a recipient field: the API is called for real, and a failure reports the stage (`config`, `connect`, `http`, `response`, `validation`) instead of pretending.
+
+Invoice reminders honour the channel you select: `email` uses SMTP, `sms` and `whatsapp` use these adapters, and every reminder row records its actual delivery state (`logged` when no delivered transport was configured). Deliveries are bounded to 25 recipients per request with a concurrency of 3.
+
 ## Reports
 
 **Reports** covers MRR, ARPU, churn, revenue by month/plan/city, payment methods, ticket load,

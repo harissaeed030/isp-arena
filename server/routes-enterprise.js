@@ -12,6 +12,8 @@ const backup = require('./backup');
 const mikrotik = require('./integrations/mikrotik');
 const radius = require('./integrations/radius');
 const mailer = require('./services/mailer');
+const sms = require('./integrations/sms');
+const whatsapp = require('./integrations/whatsapp');
 const suspender = require('./services/suspender');
 
 const need = (...p) => [authRequired, requirePermission(...p)];
@@ -341,8 +343,18 @@ router.get('/integrations', ...need('integrations.view'), (req, res) => {
       allowSelfSigned: Boolean(cfg.smtp?.allowSelfSigned),
       lastTest: cfg.smtp?.lastTest || null,
     },
-    sms: { configured: Boolean(cfg.sms?.provider && cfg.sms?.apiKey), provider: cfg.sms?.provider || null },
-    whatsapp: { configured: Boolean(cfg.whatsapp?.phoneId && cfg.whatsapp?.token), phoneId: cfg.whatsapp?.phoneId || null },
+    sms: {
+      configured: sms.isConfigured(cfg.sms),
+      provider: cfg.sms?.provider || null,
+      senderId: cfg.sms?.senderId || null,
+      accountSid: cfg.sms?.accountSid || null,
+      apiKey: maskSecret(cfg.sms?.apiKey),
+    },
+    whatsapp: {
+      configured: whatsapp.isConfigured(cfg.whatsapp),
+      phoneId: cfg.whatsapp?.phoneId || null,
+      token: maskSecret(cfg.whatsapp?.token),
+    },
     olr: { configured: false, note: 'OLT/GPON adapters pending vendor hardware access' },
   });
 });
@@ -535,6 +547,60 @@ router.post('/integrations/smtp/send', ...need('integrations.manage'), async (re
     res.json(result);
   } catch (err) {
     res.status(502).json({ ok: false, stage: err.stage, error: err.message });
+  }
+});
+
+// ================= SMS / WhatsApp (real adapters) =================
+router.put('/integrations/sms', ...need('integrations.manage'), (req, res) => {
+  const { provider, accountSid, apiKey, senderId } = req.body || {};
+  if (!provider || !senderId) return res.status(400).json({ error: 'provider and senderId are required.' });
+  if (!['twilio'].includes(String(provider).toLowerCase())) {
+    return res.status(400).json({ error: 'Unsupported provider. Supported: twilio.' });
+  }
+  const saved = updateDB((db) => {
+    db.settings.integrations = db.settings.integrations || {};
+    const prev = db.settings.integrations.sms || {};
+    db.settings.integrations.sms = {
+      provider: String(provider).toLowerCase(),
+      accountSid: accountSid || prev.accountSid || null,
+      apiKey: apiKey || prev.apiKey || null,
+      senderId,
+    };
+    const out = { ...db.settings.integrations.sms, apiKey: maskSecret(db.settings.integrations.sms.apiKey) };
+    return out;
+  });
+  res.json(saved);
+});
+
+router.post('/integrations/sms/test', ...need('integrations.manage'), async (req, res) => {
+  const cfg = readDB().settings?.integrations?.sms;
+  try {
+    const result = await sms.send(cfg, { to: req.body?.to, text: req.body?.text || 'ISP Arena SMS test' });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ ok: false, stage: err.stage, status: err.status, error: err.message });
+  }
+});
+
+router.put('/integrations/whatsapp', ...need('integrations.manage'), (req, res) => {
+  const { phoneId, token } = req.body || {};
+  if (!phoneId) return res.status(400).json({ error: 'phoneId is required.' });
+  const saved = updateDB((db) => {
+    db.settings.integrations = db.settings.integrations || {};
+    const prev = db.settings.integrations.whatsapp || {};
+    db.settings.integrations.whatsapp = { phoneId, token: token || prev.token || null };
+    return { phoneId, token: maskSecret(db.settings.integrations.whatsapp.token) };
+  });
+  res.json(saved);
+});
+
+router.post('/integrations/whatsapp/test', ...need('integrations.manage'), async (req, res) => {
+  const cfg = readDB().settings?.integrations?.whatsapp;
+  try {
+    const result = await whatsapp.send(cfg, { to: req.body?.to, text: req.body?.text || 'ISP Arena WhatsApp test' });
+    res.json(result);
+  } catch (err) {
+    res.status(502).json({ ok: false, stage: err.stage, status: err.status, error: err.message });
   }
 });
 

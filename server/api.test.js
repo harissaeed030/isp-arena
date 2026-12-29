@@ -248,7 +248,7 @@ test('invoice detail returns customer, plan and settings for printing', async ()
 test('customers cannot read other customers invoices', async () => {
   const auth = await tokenFor('customer@isparena.com', 'customer123');
   const res = await fetch(`${base}/api/invoices/inv_0002_m0`, { headers: auth });
-  assert.equal(res.status, 403);
+  assert.equal(res.status, 404);
 });
 
 test('profile update and change-password validation', async () => {

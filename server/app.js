@@ -57,7 +57,8 @@ function createApp({ bootstrapDb = true } = {}) {
   app.use('/api', enterpriseRoutes);
   app.use('/api', (req, res) => res.status(404).json({ error: `No API route for ${req.method} ${req.originalUrl}` }));
 
-  const clientDist = path.join(__dirname, '..', 'client', 'dist');
+  // CLIENT_DIST lets tests and alternative layouts serve a different build directory.
+  const clientDist = process.env.CLIENT_DIST || path.join(__dirname, '..', 'client', 'dist');
   if (fs.existsSync(clientDist)) {
     app.use(express.static(clientDist, {
       setHeaders(res, filePath) {
