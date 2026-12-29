@@ -43,7 +43,20 @@ jobs:
         run: npm run migrate
 
       - name: Run API tests
-        run: npm test
+        run: |
+          set -o pipefail
+          npm test 2>&1 | tee api-tests.log
+
+      # Log downloads are not always reachable from tooling; surface the failing
+      # test names in the job summary and as annotations instead.
+      - name: Report failing API tests
+        if: failure()
+        run: |
+          echo "### Failing API tests" >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^not ok' api-tests.log | head -50 >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E '^not ok' api-tests.log | head -5 | while IFS= read -r line; do
+            echo "::error title=API test failed::$line"
+          done
 
       - name: Run client tests
         run: npm run test:client

@@ -5,6 +5,7 @@ const path = require('path');
 const fs = require('fs');
 const routes = require('./routes');
 const enterpriseRoutes = require('./routes-enterprise');
+const expansionRoutes = require('./routes-expansion');
 const { securityHeaders, apiLimiter } = require('./middleware/security');
 const { csrfProtection } = require('./middleware/auth');
 const { auditLog } = require('./middleware/audit');
@@ -21,6 +22,10 @@ function createApp({ bootstrapDb = true } = {}) {
       console.error('bootstrap failed:', err.message);
     }
   }
+  // Fail fast on a misconfigured shared limiter instead of running with
+  // per-process counters behind a load balancer.
+  if (process.env.NODE_ENV === 'production') require('./middleware/rate-store').getStore();
+
   const app = express();
   // Trust exactly as many proxy hops as configured. `true` would let any client spoof
   // X-Forwarded-For and dodge the IP rate limiter, so the default is one hop in
@@ -60,6 +65,7 @@ function createApp({ bootstrapDb = true } = {}) {
   app.use('/api', auditLog);
   app.use('/api', routes);
   app.use('/api', enterpriseRoutes);
+  app.use('/api', expansionRoutes);
   app.use('/api', (req, res) => res.status(404).json({ error: `No API route for ${req.method} ${req.originalUrl}` }));
 
   // CLIENT_DIST lets tests and alternative layouts serve a different build directory.

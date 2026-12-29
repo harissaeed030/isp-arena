@@ -1,4 +1,4 @@
-# Production readiness report — hardening pass 2
+# Production readiness report — hardening pass 4 (enterprise expansion)
 
 _Branch `arena/13132f0f-isp-arena`. Statuses: **PASS** (implemented + tested), **FAIL**, **BLOCKED** (hardware/credentials), **NOT IMPLEMENTED**, **NOT TESTED**._
 
@@ -7,7 +7,7 @@ _Branch `arena/13132f0f-isp-arena`. Statuses: **PASS** (implemented + tested), *
 | Item | Status | Evidence |
 |---|---|---|
 | HttpOnly cookie sessions | **PASS** | `server/session.test.js` (10 tests) — attributes, cookie-only auth |
-| CSRF (double-submit + Origin) | **PASS** | cookie POST without token → 403; cross-origin → 403; bearer exempt |
+| CSRF (double-submit + Origin) | **PASS** | token required; production strict-origin mode rejects missing/foreign Origin and cross-site `Sec-Fetch-Site`; bearer exempt (11 session tests) |
 | Session revocation | **PASS** | logout clears cookies; logout-all invalidates all devices |
 | Fixation / replay | **PASS** | fresh `jti` per login; forged cookie 401 |
 | Password hashing & reset | **PASS** | bcrypt 10, single-use hashed reset tokens, rate-limited |
@@ -26,16 +26,17 @@ _Branch `arena/13132f0f-isp-arena`. Statuses: **PASS** (implemented + tested), *
 | Item | Status | Notes |
 |---|---|---|
 | Atomic JSON writes | **PASS** | temp file + fsync + rename, mode 0600; failed mutations never hit disk |
-| Corrupt database handling | **PASS** | quarantined as `db.json.corrupt-*`, never reseeded (test) |
+| Concurrent writes | **PASS** | inter-process lock file around read-modify-write; 4 processes × 25 increments → 100 (no lost updates); stale-lock takeover; live lock never stolen; clear timeout |
+| Corrupt database handling | **PASS** | malformed JSON quarantined; a valid file with a failing migration is preserved byte-for-byte and reported as a migration error (tests) |
 | Migration checksums | **PASS** | SHA-256 per migration, drift aborts startup (test) |
 | Payment idempotency / overpay | **PASS** | 6 API tests; replay returns original payment |
 | Backup / restore drills | **PASS** | previous suite retained |
 | PostgreSQL support | **NOT IMPLEMENTED** | no code, no claims — roadmap only |
-| Multi-process JSON writes | **NOT IMPLEMENTED** | single-writer architecture; SQLite is the shared store |
+| Multi-process JSON writes | **PASS (single host)** | lock file guards cross-process writes on a shared filesystem; not safe on network filesystems |
 
 ## Rate limiting — PASS (SQLite multi-instance)
 
-Memory (single instance) and SQLite (atomic UPSERT across instances) stores; login, password reset, payments, reminders, integration tests limited. Tests cover cross-instance limits, spoofed `X-Forwarded-For`, and per-account buckets. Redis: **NOT IMPLEMENTED** (documented as a drop-in third store).
+Memory (single instance) and SQLite (atomic UPSERT across instances) stores; requesting SQLite in production without it **fails startup** instead of silently degrading, while development keeps a warned memory fallback (tests). login, password reset, payments, reminders, integration tests limited. Tests cover cross-instance limits, spoofed `X-Forwarded-For`, and per-account buckets. Redis: **NOT IMPLEMENTED** (documented as a drop-in third store).
 
 ## Tenant isolation — PASS
 
@@ -43,11 +44,15 @@ Memory (single instance) and SQLite (atomic UPSERT across instances) stores; log
 
 ## Testing & CI
 
-`npm test` **161/161**, `npm run test:client` **40/40**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
+`npm test` **186/186**, `npm run test:client` **42/42**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
-- CI: [run 52420717521](https://github.com/harissaeed030/isp-arena/actions/runs/52420717521) — all steps green on `3d97c2b`.
-- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): **161/161**, client 40/40, build OK.
+- CI: [run 52423707232](https://github.com/harissaeed030/isp-arena/actions/runs/52423707232) — all steps green on `be93f33` (previous pass: run 52420717521 on `3d97c2b`).
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 186/186 backend, client 42/42, build OK; no `.lock`/`.tmp` leftovers.
 - A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
+
+## Enterprise expansion
+
+Implemented and tested: KYC, encrypted PPPoE credentials, subscriber history, CSV import/export, discount/tax invoices, idempotent late fees, cashbook, SLA deadlines + escalation, read-only AI insights/ask, enterprise analytics (MRR/ARPU/branch/SLA), attendance/leave, payroll preview, OLT/ONU **metadata**, gateway status. Partial: recurring card billing, serial/MAC inventory, internal ticket notes, generic approval workflows, payroll. Blocked: MikroTik/RADIUS/OLT live, payment gateway. Not implemented: PDF/Excel exports, vendor OLT protocols, latency/packet-loss polling, fibre mapping. Full matrix: [ENTERPRISE.md](ENTERPRISE.md).
 
 ## Module classification (unchanged unless noted)
 
@@ -58,4 +63,4 @@ NOT TESTED: live provider delivery, real hardware, browser E2E on physical devic
 
 ## Known limitations
 
-Tokens remain in `localStorage` only for legacy clients (the SPA no longer writes them). Inline styles are allowed in CSP by necessity. Rate limiting with `RATE_LIMIT_STORE=memory` is per process. JSON persistence is single-writer; only the SQLite core is safe for multi-instance operation. No app-layer hSTS outside production.
+Tokens remain in `localStorage` only for legacy clients (the SPA no longer writes them). Inline styles are allowed in CSP by necessity. Rate limiting with `RATE_LIMIT_STORE=memory` is per process. JSON persistence is guarded by a host-local file lock (safe for multiple processes on one host, not for network filesystems); the SQLite core remains the multi-instance store. No app-layer hSTS outside production.

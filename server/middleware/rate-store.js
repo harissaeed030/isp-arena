@@ -78,14 +78,27 @@ function getStore() {
   if (store) return store;
   const mode = (process.env.RATE_LIMIT_STORE || 'memory').toLowerCase();
   if (mode === 'sqlite') {
+    let available = false;
     try {
+      available = require('../db/sqlite').isAvailable();
+    } catch { available = false; }
+
+    if (available) {
       const sqlite = require('../db/sqlite');
-      if (sqlite.isAvailable()) {
-        store = new SqliteStore(() => sqlite.getDB());
-        return store;
-      }
-    } catch { /* fall through to memory */ }
-    console.warn('[security] RATE_LIMIT_STORE=sqlite requested but SQLite is unavailable; using in-memory limits.');
+      store = new SqliteStore(() => sqlite.getDB());
+      return store;
+    }
+
+    // Never silently downgrade in production: per-process counters behind a load
+    // balancer are a security regression, so refuse to start instead.
+    if (process.env.NODE_ENV === 'production') {
+      throw new Error(
+        'RATE_LIMIT_STORE=sqlite was requested but SQLite is unavailable in this runtime. '
+        + 'Refusing to start with per-process rate limits. Use a Node build with node:sqlite, '
+        + 'or set RATE_LIMIT_STORE=memory explicitly for a single-instance deployment.'
+      );
+    }
+    console.warn('[security] RATE_LIMIT_STORE=sqlite requested but SQLite is unavailable; using in-memory limits (development only).');
   }
   store = new MemoryStore();
   return store;

@@ -23,7 +23,7 @@
 
 ## CSRF
 
-Cookie-authenticated **mutations** (POST/PUT/PATCH/DELETE) must send `X-CSRF-Token` equal to the `isp_csrf` cookie. The comparison is constant-time, and an `Origin` header that does not match the request host (or `CORS_ORIGINS`) is rejected even with a valid token. `GET /api/auth/csrf` rotates the token for an authenticated session. Bearer requests are exempt: browsers never attach that header cross-site.
+Cookie-authenticated **mutations** (POST/PUT/PATCH/DELETE) must send `X-CSRF-Token` equal to the `isp_csrf` cookie. With `CSRF_REQUIRE_ORIGIN=true` (the default in production) the request must also carry an `Origin` matching the host, and `Sec-Fetch-Site` must be `same-origin` or `none`; scripts should use a bearer token instead of cookies. The comparison is constant-time, and an `Origin` header that does not match the request host (or `CORS_ORIGINS`) is rejected even with a valid token. `GET /api/auth/csrf` rotates the token for an authenticated session. Bearer requests are exempt: browsers never attach that header cross-site.
 
 ## Revocation & fixation
 

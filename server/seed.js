@@ -321,6 +321,7 @@ function buildSeed() {
     address: 'Office 12, Shahrah-e-Faisal, Karachi, Pakistan',
     maintenanceMode: false,
     automation: { enabled: false, graceDays: 3, disableRadius: true, disableMikrotik: false, notifyCustomer: true },
+    billing: { taxPercent: 0, lateFeePercent: 0, lateFeeFlat: 0, lateFeeGraceDays: 5 },
     integrations: {
       mikrotik: { host: null, port: 8728, user: null, pass: null, useTLS: false },
       radius: { enabled: false, dbHost: null, dbPort: 3306, dbName: 'radius', dbUser: null, dbPass: null },
@@ -341,12 +342,20 @@ function buildSeed() {
   ];
   for (const u of users) { if (!u.tenantId) u.tenantId = 'tnt_default'; if (!u.branchId) u.branchId = 'brn_main'; if (u.tokenVersion === undefined) u.tokenVersion = 0; }
   for (const c of customers) { if (!c.tenantId) c.tenantId = 'tnt_default'; if (!c.branchId) c.branchId = c.city === 'Lahore' ? 'brn_lhr' : 'brn_main'; }
-  const stamped = { invoices, payments, tickets, jobs, leads, expenses, inventory, nodes, notifications, usage, auditLog };
+  const stamped = {
+    subscriptions, invoices, payments, tickets, jobs, leads, expenses,
+    inventory, nodes, notifications, usage, auditLog,
+  };
   for (const records of Object.values(stamped)) {
     for (const rec of records) { if (!rec.tenantId) rec.tenantId = 'tnt_default'; if (!rec.branchId) rec.branchId = 'brn_main'; }
   }
 
-  return { tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets, nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog, suspensionLog: [], reminders: [] };
+  return {
+    tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets,
+    nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog,
+    suspensionLog: [], reminders: [], passwordResets: [], sessions: [], schemaVersion: 4,
+    olts: [], onus: [], attendance: [], leaves: [],
+  };
 }
 
 if (require.main === module) {

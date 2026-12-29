@@ -14,6 +14,7 @@ import Network from './pages/Network';
 import Jobs from './pages/Jobs';
 import Usage from './pages/Usage';
 import Reports from './pages/Reports';
+import Insights from './pages/Insights';
 import Users from './pages/Users';
 import Settings from './pages/Settings';
 import Portal from './pages/Portal';
@@ -64,6 +65,7 @@ export default function App() {
         <Route path="/jobs" element={<Jobs />} />
         <Route path="/usage" element={<Protected roles={['admin', 'manager']}><Usage /></Protected>} />
         <Route path="/reports" element={<Protected roles={['admin', 'manager']}><Reports /></Protected>} />
+        <Route path="/insights" element={<Protected roles={['admin', 'manager']}><Insights /></Protected>} />
         <Route path="/users" element={<Protected roles={['admin']}><Users /></Protected>} />
         <Route path="/settings" element={<Protected roles={['admin', 'manager']}><Settings /></Protected>} />
         <Route path="/leads" element={<Protected roles={['admin', 'manager', 'support']}><Leads /></Protected>} />
