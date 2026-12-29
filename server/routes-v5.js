@@ -18,6 +18,7 @@ const { authRequired, requireRole } = require('./middleware/auth');
 const { getStore } = require('./middleware/rate-store');
 const backup = require('./backup');
 const { eventConfig } = require('./middleware/events');
+const { buildSpec } = require('./openapi');
 
 const router = express.Router();
 const DEFAULT_TENANT = 'tnt_default';
@@ -634,6 +635,15 @@ function platformStatus(req) {
     tenants: req.user.role === 'super_admin' ? (db.tenants || []).length : null,
   };
 }
+
+router.get('/openapi.json', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const app = req.app;
+  if (!app.__openapiSpec) {
+    const version = (() => { try { return JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'package.json'), 'utf8')).version; } catch { return null; } })();
+    app.__openapiSpec = buildSpec(app, { version });
+  }
+  res.json(app.__openapiSpec);
+});
 
 router.get('/platform/status', authRequired, requireRole('admin', 'manager'), (req, res) => {
   res.json(platformStatus(req));

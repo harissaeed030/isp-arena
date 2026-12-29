@@ -9,6 +9,7 @@
  *   node server/cli.js restore <backup-id>
  *   node server/cli.js integrity
  *   node server/cli.js preflight
+ *   node server/cli.js openapi
  */
 const sqlite = require('./db/sqlite');
 const backup = require('./backup');
@@ -23,6 +24,18 @@ switch (cmd) {
   case 'migrate':
     print({ applied: sqlite.migrate() });
     break;
+  case 'openapi': {
+    const { createApp } = require('./app');
+    const { buildSpec } = require('./openapi');
+    const pkg = require('../package.json');
+    // App boot logs to stdout; keep the JSON document machine-readable.
+    const originalLog = console.log;
+    console.log = () => {};
+    let spec;
+    try { spec = buildSpec(createApp(), { version: pkg.version }); } finally { console.log = originalLog; }
+    print(spec);
+    break;
+  }
   case 'status':
     bootstrap();
     print(sqlite.schemaStatus());

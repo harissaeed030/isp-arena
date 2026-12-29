@@ -76,7 +76,7 @@ hardware/credential decision from the operator.
 1. ~~Approval queue + executor with dual control and full audit~~ (shipped in schema v6).
 2. ~~Event log producer for `events` with retention + read API~~ (shipped in schema v7); next: consumer/automation rules over the log.
 3. Live twin telemetry as a **read-only adapter** once OLT credentials exist (currently BLOCKED).
-4. OpenAPI generation from the existing routers, then contract tests.
+4. ~~OpenAPI generation from the existing routers + contract tests~~ (shipped). Next: describe request/response schemas, then generate a typed client.
 5. MFA + device trust before any marketplace/plugin work.
 
 Each increment ships as its own branch and PR with tests, docs and an honest status update here.

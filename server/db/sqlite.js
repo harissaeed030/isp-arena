@@ -38,7 +38,12 @@ function getDB() {
   if (db) return db;
   ensureDir();
   db = new DatabaseSync(DB_PATH);
+  // Multiple processes (API workers, tests, the CLI) share this file. Without a busy
+  // timeout SQLite fails immediately with SQLITE_BUSY instead of waiting for the
+  // other writer; WAL plus NORMAL sync keeps writes durable enough for this workload.
+  db.exec('PRAGMA busy_timeout = 5000;');
   db.exec('PRAGMA journal_mode = WAL;');
+  db.exec('PRAGMA synchronous = NORMAL;');
   db.exec('PRAGMA foreign_keys = ON;');
   return db;
 }
