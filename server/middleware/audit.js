@@ -60,6 +60,7 @@ function auditLog(req, res, next) {
           userId: req.user?.id || (req.path === '/auth/login' ? 'anonymous' : null),
           userName: req.user?.name || (req.path === '/auth/login' ? String(req.body?.email || 'unknown') : 'System'),
           role: req.user?.role || 'guest',
+          tenantId: req.user?.tenantId || req.auditTenantId || null,
           action: describe(req.method, `/api${req.path}`),
           method: req.method,
           path: req.path,

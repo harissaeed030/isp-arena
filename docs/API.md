@@ -15,6 +15,12 @@ Errors: `{ "error": "human readable message" }` with `400` (validation), `401`
 
 ## Authentication
 
+Browser clients authenticate with the `isp_session` HttpOnly cookie issued by `POST /api/auth/login` and must send `X-CSRF-Token` (value of the `isp_csrf` cookie) on POST/PUT/PATCH/DELETE. Scripts may keep using `Authorization: Bearer <token>` (exempt from CSRF). `POST /api/auth/logout` clears cookies; `POST /api/auth/logout-all` revokes every device; `GET /api/auth/csrf` rotates the token.
+
+All responses carry a strict CSP (`script-src 'self'`, no `unsafe-eval`), `nosniff`, a strict referrer policy and a permissions policy; HSTS is added in production.
+
+## Authentication
+
 | Method | Path | Body / notes |
 |---|---|---|
 | POST | `/auth/login` | `{email, password}` → `{token, user{permissions, tenantId, branchId}}` |

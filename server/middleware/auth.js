@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { readDB } = require('../db');
 const { permissionsFor, can } = require('../tenancy');
@@ -20,6 +21,94 @@ if (JWT_SECRET === DEV_SECRET && !['production', 'test'].includes(process.env.NO
   console.warn('[security] Using the development JWT secret. Set JWT_SECRET before exposing this instance.');
 }
 
+const SESSION_COOKIE = 'isp_session';
+const CSRF_COOKIE = 'isp_csrf';
+const CSRF_HEADER = 'x-csrf-token';
+const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+function parseCookies(header = '') {
+  const out = {};
+  String(header).split(';').forEach((part) => {
+    const idx = part.indexOf('=');
+    if (idx < 0) return;
+    const key = part.slice(0, idx).trim();
+    if (!key) return;
+    try { out[key] = decodeURIComponent(part.slice(idx + 1).trim()); } catch { out[key] = ''; }
+  });
+  return out;
+}
+
+function cookieSecure() {
+  if (process.env.COOKIE_SECURE !== undefined) return process.env.COOKIE_SECURE === 'true';
+  return process.env.NODE_ENV === 'production';
+}
+
+function cookieBase() {
+  return {
+    httpOnly: true,
+    secure: cookieSecure(),
+    sameSite: process.env.COOKIE_SAMESITE || 'lax',
+    path: '/',
+  };
+}
+
+// Parse JWT_EXPIRES_IN ("7d", "12h", "30m", "45s", or plain seconds) into ms.
+function sessionMaxAgeMs() {
+  const raw = String(process.env.JWT_EXPIRES_IN || '7d').trim();
+  const m = /^(\d+)\s*([smhd])?$/.exec(raw);
+  if (!m) return 7 * 24 * 60 * 60 * 1000;
+  const unit = { s: 1000, m: 60000, h: 3600000, d: 86400000 }[m[2] || 's'];
+  return Number(m[1]) * unit;
+}
+
+function setSessionCookies(res, token) {
+  const maxAge = sessionMaxAgeMs();
+  res.cookie(SESSION_COOKIE, token, { ...cookieBase(), maxAge });
+  // Double-submit token: readable by the SPA, never sufficient on its own.
+  res.cookie(CSRF_COOKIE, crypto.randomBytes(24).toString('hex'), {
+    ...cookieBase(), httpOnly: false, maxAge,
+  });
+}
+
+function clearSessionCookies(res) {
+  const opts = { ...cookieBase(), maxAge: 0 };
+  res.clearCookie(SESSION_COOKIE, opts);
+  res.clearCookie(CSRF_COOKIE, { ...opts, httpOnly: false });
+}
+
+function tokensMatch(a, b) {
+  if (!a || !b) return false;
+  const ab = Buffer.from(String(a));
+  const bb = Buffer.from(String(b));
+  return ab.length === bb.length && crypto.timingSafeEqual(ab, bb);
+}
+
+/**
+ * CSRF defence for cookie sessions (double-submit + Origin check).
+ * Bearer-authenticated requests are exempt: browsers never attach those headers
+ * automatically, so they are not forgeable cross-site.
+ */
+function csrfProtection(req, res, next) {
+  if (SAFE_METHODS.has(req.method)) return next();
+  if (/^Bearer /i.test(req.headers.authorization || '')) return next();
+  const cookies = parseCookies(req.headers.cookie);
+  if (!cookies[SESSION_COOKIE]) return next(); // no cookie session to protect
+  const origin = req.headers.origin;
+  if (origin) {
+    let originHost = null;
+    try { originHost = new URL(origin).host; } catch { originHost = null; }
+    const allowlist = (process.env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean)
+      .map((o) => { try { return new URL(o).host; } catch { return null; } });
+    if (originHost && originHost !== req.headers.host && !allowlist.includes(originHost)) {
+      return res.status(403).json({ error: 'Cross-origin request rejected.' });
+    }
+  }
+  if (!tokensMatch(req.headers[CSRF_HEADER], cookies[CSRF_COOKIE])) {
+    return res.status(403).json({ error: 'CSRF token missing or invalid. Reload the page and retry.' });
+  }
+  next();
+}
+
 function signToken(user) {
   return jwt.sign(
     {
@@ -32,13 +121,19 @@ function signToken(user) {
       tv: user.tokenVersion || 0,
     },
     JWT_SECRET,
-    { algorithm: 'HS256', expiresIn: process.env.JWT_EXPIRES_IN || '7d' }
+    {
+      algorithm: 'HS256',
+      expiresIn: process.env.JWT_EXPIRES_IN || '7d',
+      jwtid: crypto.randomBytes(12).toString('hex'),
+    }
   );
 }
 
 function authRequired(req, res, next) {
   const header = req.headers.authorization || '';
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null;
+  const bearer = header.startsWith('Bearer ') ? header.slice(7) : null;
+  const token = bearer || parseCookies(req.headers.cookie)[SESSION_COOKIE] || null;
+  req.authSource = bearer ? 'bearer' : 'cookie';
   if (!token) return res.status(401).json({ error: 'Missing token. Please login.' });
   try {
     // Pin the algorithm: a token claiming alg=none (or any other family) is rejected.
@@ -88,4 +183,8 @@ function requirePermission(...permissions) {
   };
 }
 
-module.exports = { signToken, authRequired, requireRole, requirePermission, JWT_SECRET, resolveSecret };
+module.exports = {
+  signToken, authRequired, requireRole, requirePermission, JWT_SECRET, resolveSecret,
+  csrfProtection, setSessionCookies, clearSessionCookies, parseCookies,
+  SESSION_COOKIE, CSRF_COOKIE, CSRF_HEADER, sessionMaxAgeMs, cookieBase,
+};

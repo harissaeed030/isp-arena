@@ -1,18 +1,31 @@
-const TOKEN_KEY = 'isp_arena_token';
+// Sessions live in HttpOnly cookies; this key only exists to clean up tokens that
+// older builds wrote to localStorage.
+const LEGACY_TOKEN_KEY = 'isp_arena_token';
+const UNSAFE = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export function getToken() {
-  return localStorage.getItem(TOKEN_KEY);
+  return localStorage.getItem(LEGACY_TOKEN_KEY);
 }
 export function setToken(t) {
-  if (t) localStorage.setItem(TOKEN_KEY, t);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (t) localStorage.setItem(LEGACY_TOKEN_KEY, t);
+  else localStorage.removeItem(LEGACY_TOKEN_KEY);
+}
+
+function readCookie(name) {
+  const match = document.cookie.split(';').map((c) => c.trim()).find((c) => c.startsWith(`${name}=`));
+  return match ? decodeURIComponent(match.slice(name.length + 1)) : null;
 }
 
 async function request(path, options = {}) {
-  const headers = { 'Content-Type': 'application/json', ...(options.headers || {}) };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(`/api${path}`, { ...options, headers });
+  const method = String(options.method || 'GET').toUpperCase();
+  const headers = { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(options.headers || {}) };
+  const legacy = getToken();
+  if (legacy) headers.Authorization = `Bearer ${legacy}`;
+  if (UNSAFE.has(method)) {
+    const csrf = readCookie('isp_csrf');
+    if (csrf) headers['X-CSRF-Token'] = csrf;
+  }
+  const res = await fetch(`/api${path}`, { ...options, headers, credentials: 'same-origin' });
   const text = await res.text();
   let data = null;
   try { data = text ? JSON.parse(text) : null; } catch { data = { error: text }; }

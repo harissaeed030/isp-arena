@@ -1,32 +1,28 @@
-// Lightweight in-memory rate limiter (no external deps).
-const buckets = new Map();
+// Rate limiter backed by a shared store (memory by default, SQLite for
+// multi-instance deployments). See middleware/rate-store.js.
+const { getStore } = require('./rate-store');
 
-function rateLimit({ windowMs = 60_000, max = 60, keyFn, message, force = false } = {}) {
+function rateLimit({ windowMs = 60_000, max = 60, keyFn, message, force = false, name = 'limit' } = {}) {
+  // Both built-in stores are synchronous (memory map / node:sqlite); keep the
+  // middleware synchronous so existing unit tests can drive it directly.
   return (req, res, next) => {
-    // keep automated tests deterministic; unit tests can opt in with `force`
-    if (process.env.NODE_ENV === 'test' && !force) return next();
-    const key = keyFn ? keyFn(req) : req.ip;
-    const now = Date.now();
-    const entry = buckets.get(key);
-    if (!entry || now > entry.reset) {
-      buckets.set(key, { count: 1, reset: now + windowMs });
+    // keep automated tests deterministic; suites opt in with `force` or RATE_LIMIT_FORCE=1
+    if (process.env.NODE_ENV === 'test' && !force && process.env.RATE_LIMIT_FORCE !== '1') return next();
+    const suffix = keyFn ? keyFn(req) : req.ip;
+    const key = `${name}:${suffix}`;
+    try {
+      const { count, reset } = getStore().incr(key, windowMs);
+      if (count > max) {
+        const retryAfter = Math.max(1, Math.ceil((reset - Date.now()) / 1000));
+        res.set('Retry-After', String(retryAfter));
+        return res.status(429).json({ error: message || `Too many requests. Try again in ${retryAfter}s.` });
+      }
       return next();
+    } catch (err) {
+      return next(err);
     }
-    entry.count += 1;
-    if (entry.count > max) {
-      const retryAfter = Math.ceil((entry.reset - now) / 1000);
-      res.set('Retry-After', String(retryAfter));
-      return res.status(429).json({ error: message || `Too many requests. Try again in ${retryAfter}s.` });
-    }
-    next();
   };
 }
-
-// periodically drop expired buckets so memory stays bounded
-setInterval(() => {
-  const now = Date.now();
-  for (const [key, entry] of buckets) if (now > entry.reset) buckets.delete(key);
-}, 60_000).unref?.();
 
 const loginLimiter = rateLimit({
   windowMs: 10 * 60_000,
@@ -46,14 +42,41 @@ const loginEmailLimiter = rateLimit({
   message: 'Too many attempts for this account. Please wait a few minutes and try again.',
 });
 
-// Standard security headers. Note: intentionally no X-Frame-Options / restrictive
-// frame-ancestors so the app can be embedded in preview iframes.
+function cspDirectives() {
+  // Google Fonts is the only third-party origin the UI uses. Inline *styles* are
+  // required by React style attributes (Recharts, progress bars); no inline or
+  // eval-executed script is allowed.
+  const frameAncestors = process.env.FRAME_ANCESTORS
+    || (process.env.NODE_ENV === 'production' ? "'none'" : '*');
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' https://fonts.gstatic.com data:",
+    "img-src 'self' data: blob:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+    `frame-ancestors ${frameAncestors}`,
+  ].join('; ');
+}
+
+// Standard security headers. frame-ancestors is configurable because the app is
+// deliberately embeddable in the preview iframe during development.
 function securityHeaders(req, res, next) {
+  res.set('Content-Security-Policy', cspDirectives());
   res.set('X-Content-Type-Options', 'nosniff');
-  res.set('Referrer-Policy', 'no-referrer-when-downgrade');
+  res.set('Referrer-Policy', 'strict-origin-when-cross-origin');
   res.set('X-XSS-Protection', '0');
-  res.set('Permissions-Policy', 'geolocation=(), microphone=(), camera=()');
+  res.set('Permissions-Policy', 'geolocation=(), microphone=(), camera=(), payment=()');
+  res.set('Cross-Origin-Opener-Policy', 'same-origin');
+  if (process.env.NODE_ENV === 'production') {
+    res.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
   next();
 }
 
-module.exports = { rateLimit, loginLimiter, loginEmailLimiter, apiLimiter, securityHeaders };
+module.exports = {
+  rateLimit, loginLimiter, loginEmailLimiter, apiLimiter, securityHeaders, cspDirectives,
+};

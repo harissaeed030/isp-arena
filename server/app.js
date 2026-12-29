@@ -6,6 +6,7 @@ const fs = require('fs');
 const routes = require('./routes');
 const enterpriseRoutes = require('./routes-enterprise');
 const { securityHeaders, apiLimiter } = require('./middleware/security');
+const { csrfProtection } = require('./middleware/auth');
 const { auditLog } = require('./middleware/audit');
 
 function createApp({ bootstrapDb = true } = {}) {
@@ -36,10 +37,14 @@ function createApp({ bootstrapDb = true } = {}) {
 
   // CORS is only enabled when explicitly allowlisted; the SPA is served same-origin.
   const corsOrigins = (process.env.CORS_ORIGINS || '').split(',').map((o) => o.trim()).filter(Boolean);
-  if (corsOrigins.length) app.use(cors({ origin: corsOrigins }));
+  if (corsOrigins.length) app.use(cors({ origin: corsOrigins, credentials: true }));
   else if (process.env.NODE_ENV !== 'production') app.use(cors());
 
-  app.use(express.json({ limit: '1mb' }));
+  // Cookie bodies are capped so a compromised page cannot post arbitrarily large payloads.
+  app.use(express.json({ limit: process.env.JSON_BODY_LIMIT || '1mb' }));
+
+  // CSRF applies to cookie-authenticated mutations only (Bearer flows are exempt).
+  app.use(csrfProtection);
 
   app.use((req, res, next) => {
     const start = Date.now();
