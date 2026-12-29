@@ -158,7 +158,12 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (**272 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**51 tests**).
+Uses Node's built-in test runner (**281 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**53 tests**).
+
+Workflow rules run on a durable background scheduler (`GET/PUT /workflows/scheduler`, admin-only
+`POST /workflows/scheduler/tick`): a cross-process lease stops two workers from double-running,
+failures back off exponentially with jitter and dead-letter after `maxAttempts`, and every tick
+lands in the run log with `trigger: "scheduler"`. Ticks only create approval-gated proposals.
 
 Agent guardrails have their own harness: `npm run eval:agents` runs 50 labelled checks over the
 live API (declared tools, read-only output, approval gating, injection/oversize refusal for every

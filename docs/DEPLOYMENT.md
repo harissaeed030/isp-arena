@@ -183,6 +183,8 @@ Then in the UI:
 | `CORS_ORIGINS` | unset | Comma-separated allowlist; unset = same-origin only |
 | `APP_URL` | `http://localhost:5173` | Used in password-reset links |
 | `AUTOMATION_INTERVAL_MINUTES` | `60` | `0` disables the background cycle |
+| `WORKFLOW_SCHEDULER_INTERVAL_MINUTES` | `15` | Default tick interval for the workflow scheduler; `0` disables it. A value stored in `settings.workflowScheduler` (via `PUT /workflows/scheduler`) wins |
+| `WORKFLOW_SCHEDULER_START_DELAY_SECONDS` | `30` | Delay before the first tick after boot |
 
 ## 6. Upgrades and rollback
 

@@ -41,7 +41,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Deep health | IMPLEMENTED | `GET /platform/health/deep`: DB read, SQLite `PRAGMA quick_check`, backup dir, rate-limit store; `503` on failure |
 | Durable event log | IMPLEMENTED | `GET /events`, schema v7; records successful writes only (`auth.login`, `ai.agent_run`, `api.write`, …), appended synchronously before the response, pruned by age (30 d) and rows (5000, floor 50), tenant-scoped, no credentials |
 | Workflow rules engine (proposal-only) | IMPLEMENTED | `GET/POST /workflows/rules`, `POST /workflows/run`, `GET /workflows/runs`; a burst of real events creates an approval-gated proposal, deduped per window, capped per run. Rules cannot execute or auto-approve; dry runs create nothing |
-| Workflow scheduler / streaming runtime | NOT IMPLEMENTED | Evaluation is manual or on-demand (`POST /workflows/run`); no background loop, no broker, no retries/DLQ |
+| Workflow scheduler | IMPLEMENTED | `server/services/workflow-scheduler.js` + `GET/PUT /workflows/scheduler`, `POST /workflows/scheduler/tick`: timer chain honouring `nextDueAt`, cross-process lease claimed inside the JSON DB lock, exponential backoff with jitter, dead-letter + pause after `maxAttempts`, durable `trigger: scheduler` run rows, health with `lastError`/`dueInSeconds`. Proposal-only; one loop per process, not a distributed queue |
+| Streaming runtime / broker | NOT IMPLEMENTED | No message broker, no event streaming, no distributed work stealing; ticks are periodic polling of the event log |
 | Event streaming / time series / warehouse | NOT IMPLEMENTED | No broker, consumer groups or columnar store; the log is polled, not streamed. `workflows` remains reserved |
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
