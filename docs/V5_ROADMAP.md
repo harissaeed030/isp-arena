@@ -65,8 +65,10 @@ hardware/credential decision from the operator.
 
 5. **Tenant isolation everywhere.** Every tool reads through the same tenant-scoped store as
    the REST API; the 19 V5 tests plus the existing IDOR suites enforce it.
-6. **Reversible schema.** JSON schema v7 adds `aiRuns`, `aiProposals`, `workflows`, `events`
-   plus `settings.ai` (dual control + TTL) and `settings.events` (retention); `migrateJSON` upgrades v4 data in place and fresh seeds are already
+6. **Reversible, fail-closed schema.** JSON schema v7 adds `aiRuns`, `aiProposals`, `workflows`,
+   `events`, `settings.ai` (dual control + TTL) and `settings.events` (retention). Upgrading a
+   pre-V5 database keeps business rows byte-identical and brings AI up **disabled with the kill
+   switch on** until an operator opts in; `migrateJSON` upgrades v4 data in place and fresh seeds are already
    normalised.
 
 ## Next safe increments (in dependency order)

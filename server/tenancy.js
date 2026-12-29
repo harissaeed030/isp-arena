@@ -139,6 +139,20 @@ function migrateJSON(db) {
   for (const u of db.users || []) {
     if (u.tokenVersion === undefined) { u.tokenVersion = 0; changed = true; }
   }
+  // V5 governance arrives fail-closed for databases that predate it: old installs
+  // must not silently start executing AI. Fresh seeds opt in explicitly.
+  db.settings = db.settings || {};
+  if (!db.settings.ai) {
+    db.settings.ai = {
+      enabled: false, killSwitch: true, maxRunsPerDay: 200, requireApprovalForActions: true,
+      requireDualControl: true, proposalTtlDays: 7,
+    };
+    changed = true;
+  }
+  if (!db.settings.events) {
+    db.settings.events = { enabled: true, retentionDays: 30, maxRows: 5000 };
+    changed = true;
+  }
   // Upgrade path: add the platform owner to *demo* databases only (never in production),
   // and only if the bundled demo accounts are present. Existing rows are never touched.
   const isDemoDb = db.users.some((u) => u.email === 'admin@isparena.com');

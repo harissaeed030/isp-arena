@@ -44,10 +44,10 @@ Memory (single instance) and SQLite (atomic UPSERT across instances) stores; req
 
 ## Testing & CI
 
-`npm test` **216/216**, `npm run test:client` **45/45**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
+`npm test` **220/220**, `npm run test:client` **45/45**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
 - CI: [run 52423707232](https://github.com/harissaeed030/isp-arena/actions/runs/52423707232) — all steps green on `be93f33` (previous pass: run 52420717521 on `3d97c2b`).
-- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 216/216 backend, client 45/45, build OK; no `.lock`/`.tmp` leftovers.
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 220/220 backend, client 45/45, build OK; no `.lock`/`.tmp` leftovers.
 - A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
 
 ## Enterprise expansion
@@ -63,7 +63,10 @@ storage), an approval queue with dual control (the proposer cannot approve their
 proposal), 7-day expiry, admin-only decisions, a single allowlisted executor that creates
 only an internal ticket, and full audit entries for approve/reject; an append-only event log
 (`GET /events`, `server/v5.events.test.js`, 10 tests, schema v7) recording only successful
-writes with age/row retention and tenant scoping; a digital twin (`/twin/state` graph from real
+writes with age/row retention and tenant scoping; a fail-closed upgrade path
+(`server/v5.migration.test.js`, 4 tests) where a pre-V5 database gains the new collections
+with business data byte-identical but AI arriving **disabled + kill switch on** until an
+operator opts in; a digital twin (`/twin/state` graph from real
 OLT/ONU/customer rows, `olt_failure` simulation with revenue-at-risk, `node_failure`
 returning `mapped: false` rather than invented impact), and platform status + deep health
 (DB read, SQLite `quick_check`, backup dir, rate-limit store). Agents are asserted to leave
