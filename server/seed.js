@@ -12,7 +12,7 @@ function daysAgo(n) { const d = new Date(); d.setDate(d.getDate() - n); return d
 function daysFromNow(n) { const d = new Date(); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); }
 function monthKey(offset = 0) { const d = new Date(); d.setMonth(d.getMonth() - offset); return d.toISOString().slice(0, 7); }
 
-function buildSeed() {
+function demoSeed() {
   const hash = (pw) => bcrypt.hashSync(pw, 10);
 
   const users = [
@@ -362,10 +362,58 @@ function buildSeed() {
   };
 }
 
+// A production database must never inherit the demo accounts or demo business data.
+// The first platform owner comes from ADMIN_EMAIL / ADMIN_PASSWORD; without them the
+// boot fails loudly instead of silently creating admin/admin123.
+const DEMO_ONLY_COLLECTIONS = [
+  'customers', 'subscriptions', 'invoices', 'payments', 'tickets', 'nodes', 'jobs',
+  'notifications', 'usage', 'expenses', 'leads', 'inventory', 'auditLog',
+  'suspensionLog', 'reminders', 'passwordResets', 'sessions', 'attendance', 'leaves',
+  'aiRuns', 'aiProposals', 'events', 'workflowRules', 'workflowRuns',
+];
+
+function productionSeed() {
+  const email = String(process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+  const password = String(process.env.ADMIN_PASSWORD || '');
+  if (!email || !password) {
+    throw new Error(
+      'Refusing to seed a production database without ADMIN_EMAIL and ADMIN_PASSWORD. '
+      + 'Set both (password >= 12 characters) or run with SEED_DEMO_USERS=true only for a throwaway demo host.'
+    );
+  }
+  if (password.length < 12) {
+    throw new Error('ADMIN_PASSWORD must be at least 12 characters for a production seed.');
+  }
+  const seed = demoSeed();
+  for (const key of DEMO_ONLY_COLLECTIONS) {
+    seed[key] = [];
+  }
+  seed.users = [{
+    id: 'usr_owner', name: process.env.ADMIN_NAME || 'Platform Owner', email,
+    password: bcrypt.hashSync(password, 10), role: 'super_admin', avatar: 'PO',
+    active: true, tenantId: 'tnt_default', branchId: 'brn_main', tokenVersion: 0,
+    createdAt: new Date().toISOString().slice(0, 10), mustChangePassword: false,
+  }];
+  seed.settings = {
+    ...seed.settings,
+    companyName: process.env.COMPANY_NAME || 'ISP Arena',
+    supportEmail: process.env.SUPPORT_EMAIL || email,
+    security: { ...(seed.settings.security || {}), requireMfaForRoles: [] },
+  };
+  return seed;
+}
+
+function buildSeed() {
+  if (process.env.NODE_ENV === 'production' && process.env.SEED_DEMO_USERS !== 'true') {
+    return productionSeed();
+  }
+  return demoSeed();
+}
+
 if (require.main === module) {
   const { writeDB } = require('./db');
   writeDB(buildSeed());
   console.log('Seeded database successfully.');
 }
 
-module.exports = { buildSeed };
+module.exports = { buildSeed, productionSeed };

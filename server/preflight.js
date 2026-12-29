@@ -34,12 +34,27 @@ function preflight({ env = process.env } = {}) {
 
   // --- database ---
   let db = null;
-  try {
-    const { readDB } = require('./db');
-    db = readDB();
-    info.database = { customers: db.customers?.length || 0, invoices: db.invoices?.length || 0, users: db.users?.length || 0 };
-  } catch (err) {
-    failures.push(`Cannot read the operational database: ${err.message}`);
+  const { DB_FILE } = require('./db');
+  const dbFile = env.ISP_DB_FILE || (env.ISP_DATA_DIR ? path.join(env.ISP_DATA_DIR, 'db.json') : DB_FILE);
+  const dbExists = fs.existsSync(dbFile);
+  info.databaseFile = dbExists ? dbFile : null;
+  if (!dbExists && production) {
+    // Reading would create the database; check the first-boot contract instead.
+    if (!env.ADMIN_EMAIL || !env.ADMIN_PASSWORD) {
+      failures.push('No database exists yet and ADMIN_EMAIL / ADMIN_PASSWORD are not set. A production seed refuses to create demo accounts.');
+    } else if (String(env.ADMIN_PASSWORD).length < 12) {
+      failures.push('ADMIN_PASSWORD must be at least 12 characters for the first production owner.');
+    } else {
+      warnings.push(`No database yet — the first boot will create it with owner ${env.ADMIN_EMAIL}.`);
+    }
+  } else {
+    try {
+      const { readDB } = require('./db');
+      db = readDB();
+      info.database = { customers: db.customers?.length || 0, invoices: db.invoices?.length || 0, users: db.users?.length || 0 };
+    } catch (err) {
+      failures.push(`Cannot read the operational database: ${err.message}`);
+    }
   }
 
   // --- sqlite + migrations ---

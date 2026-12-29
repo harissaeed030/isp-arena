@@ -12,3 +12,6 @@ server/data/isp-arena.sqlite
 server/data/isp-arena.sqlite-wal
 server/data/isp-arena.sqlite-shm
 server/data/backups/
+
+# deployment artifacts (generated, never committed)
+release/

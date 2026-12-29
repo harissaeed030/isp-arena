@@ -30,6 +30,11 @@ Node **≥ 22.22.2** (`node:sqlite` + the test toolchain). The Dockerfile uses `
 | `PUBLIC_ORIGIN` | recommended | canonical origin used by the CSRF Origin check |
 | `ISP_DB_LOCK_TIMEOUT_MS` / `ISP_DB_LOCK_STALE_MS` | optional | JSON store lock wait (5s) and stale takeover (10s) |
 | `JSON_BODY_LIMIT` | optional | request body cap (default `1mb`) |
+| `ADMIN_EMAIL` | **required on first boot** | first platform owner; a production seed refuses to create a database without it |
+| `ADMIN_PASSWORD` | **required on first boot** | ≥ 12 characters, hashed with bcrypt; never logged |
+| `ADMIN_NAME` | optional | display name for the first owner (default `Platform Owner`) |
+| `COMPANY_NAME` / `SUPPORT_EMAIL` | optional | branding + support contact written into `settings` |
+| `SEED_DEMO_USERS` | **never in production** | `true` restores the demo dataset (admin/admin123). Only for throwaway demo hosts |
 | `ISP_DATA_DIR` / `ISP_DB_FILE` / `ISP_SQLITE_PATH` | optional | data locations |
 | `SMTP_*`, `TWILIO_*`, `WHATSAPP_*` | optional | integrations; absent = disabled |
 
@@ -43,6 +48,7 @@ Secrets are never logged or returned by the API (tokens are masked).
 - [ ] `CSRF_REQUIRE_ORIGIN=true` (implicit in production) verified from a browser
 - [ ] `RATE_LIMIT_STORE=sqlite` for multiple instances; startup must fail if unavailable (expected)
 - [ ] `FRAME_ANCESTORS` set only if the app is embedded
+- [ ] First boot: `ADMIN_EMAIL` + `ADMIN_PASSWORD` (≥ 12) exported **before** the database is created; otherwise startup fails by design
 - [ ] `node server/cli.js migrate && node server/cli.js integrity && npm run preflight`
 - [ ] `node server/cli.js backup` immediately before and after the upgrade; verify the checksum
 - [ ] No `.lock` file left behind; `/data` owned by the service user (0600 database)
@@ -57,12 +63,28 @@ npm run preflight        # exits non-zero when the deployment would be insecure
 ```
 
 `preflight` fails on: missing/short `JWT_SECRET`, pending migrations, missing
-`client/dist`, broken referential integrity, **and demo accounts that still have
-their default passwords** in production. It warns about stale backups, unset CORS
+`client/dist`, broken referential integrity, **demo accounts that still have their default
+passwords** in production (protects databases seeded before the production seed existed), and
+missing `ADMIN_EMAIL`/`ADMIN_PASSWORD` when no database exists yet. It warns about stale backups, unset CORS
 and a missing `.env`.
 
-Rotate the demo passwords before exposing the app. The seed accounts exist so the
-demo is usable; they are not a production feature.
+### First production boot
+
+With `NODE_ENV=production`, a missing database is seeded **without** demo accounts or demo
+business data: the only user is the owner from `ADMIN_EMAIL` / `ADMIN_PASSWORD`, business
+collections start empty, and plans/tenants/settings (configuration, not demo data) are kept.
+If `ADMIN_EMAIL` / `ADMIN_PASSWORD` are missing or the password is under 12 characters, the
+boot **fails closed** with an actionable message — it will not fall back to `admin/admin123`.
+
+```bash
+export NODE_ENV=production ADMIN_EMAIL=owner@your.domain ADMIN_PASSWORD='<32+ random chars>'
+node server/cli.js migrate && npm run preflight
+npm start        # creates the database and the first owner
+```
+
+`SEED_DEMO_USERS=true` is the explicit escape hatch for a throwaway demo host; never use it
+for a real deployment. Databases that were already seeded with the demo accounts keep those
+accounts — preflight fails on default demo passwords, so remove or rotate them.
 
 ## 1. Docker (recommended)
 
