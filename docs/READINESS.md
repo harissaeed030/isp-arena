@@ -44,21 +44,32 @@ Memory (single instance) and SQLite (atomic UPSERT across instances) stores; req
 
 ## Testing & CI
 
-`npm test` **186/186**, `npm run test:client` **42/42**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
+`npm test` **195/195**, `npm run test:client` **42/42**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
 - CI: [run 52423707232](https://github.com/harissaeed030/isp-arena/actions/runs/52423707232) — all steps green on `be93f33` (previous pass: run 52420717521 on `3d97c2b`).
-- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 186/186 backend, client 42/42, build OK; no `.lock`/`.tmp` leftovers.
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 195/195 backend, client 42/42, build OK; no `.lock`/`.tmp` leftovers.
 - A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
 
 ## Enterprise expansion
 
 Implemented and tested: KYC, encrypted PPPoE credentials, subscriber history, CSV import/export, discount/tax invoices, idempotent late fees, cashbook, SLA deadlines + escalation, read-only AI insights/ask, enterprise analytics (MRR/ARPU/branch/SLA), attendance/leave, payroll preview, OLT/ONU **metadata**, gateway status. Partial: recurring card billing, serial/MAC inventory, internal ticket notes, generic approval workflows, payroll. Blocked: MikroTik/RADIUS/OLT live, payment gateway. Not implemented: PDF/Excel exports, vendor OLT protocols, latency/packet-loss polling, fibre mapping. Full matrix: [ENTERPRISE.md](ENTERPRISE.md).
 
+## V5 foundation
+
+Implemented and tested in `server/v5.foundation.test.js` (9 tests, schema v5):
+governed read-only AI agents (4 agents, 8 allowlisted tenant-scoped tools, prompt-injection
+refusal, per-tenant kill switch, daily budget, SHA-256 prompt hashing instead of prompt
+storage, approval-only proposed actions), a digital twin (`/twin/state` graph from real
+OLT/ONU/customer rows, `olt_failure` simulation with revenue-at-risk, `node_failure`
+returning `mapped: false` rather than invented impact), and platform status + deep health
+(DB read, SQLite `quick_check`, backup dir, rate-limit store). Agents are asserted to leave
+business collections byte-identical. Full plan and honest status: [V5_ROADMAP.md](V5_ROADMAP.md).
+
 ## Module classification (unchanged unless noted)
 
 PASS: auth/sessions, RBAC, tenant isolation, customers, billing/invoices/payments, tickets, jobs, inventory, leads, expenses/P&L, reports, audit, IPAM, automation, portal, backups, SMTP client, MikroTik client, RADIUS provisioning, SMS/WhatsApp adapters, multi-tenant/branch core.
 BLOCKED (hardware/credentials): MikroTik live device, FreeRADIUS NAS, OLT/GPON, SMTP delivery, Twilio, WhatsApp, payment gateway.
-NOT IMPLEMENTED: PostgreSQL, Redis rate-limit store, HR/attendance.
+NOT IMPLEMENTED: PostgreSQL, Redis rate-limit store, marketplace/plugin signing, event streaming/warehouse, workflow runtime, mobile apps, GIS/fibre maps, MFA/device trust.
 NOT TESTED: live provider delivery, real hardware, browser E2E on physical devices, load/performance.
 
 ## Known limitations
