@@ -294,6 +294,7 @@ node server/cli.js preflight   # production readiness (secrets, build, demo pass
 | [Admin Manual](docs/ADMIN_MANUAL.md) | day-to-day operations |
 | [Security](docs/SECURITY.md) | auth model, isolation, known limitations |
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | symptom → cause → fix |
+| [Readiness Report](docs/READINESS.md) | PASS/BLOCKED status of every module, CI evidence, known limitations |
 
 ## ⚠️ Integration status
 
