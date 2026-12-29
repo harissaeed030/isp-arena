@@ -51,7 +51,10 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | MFA (TOTP) + backup codes | IMPLEMENTED | `/auth/mfa/setup|enable|verify|disable`; password alone yields no session; encrypted secrets, hashed single-use backup codes, challenge tokens bound to `tokenVersion`; Login + Security UI |
 | MFA enforcement policy | IMPLEMENTED | `GET/PUT /security/mfa-policy`; required roles are restricted to enrollment + read-only security views until enrolled, self-disable refused, `super_admin` break-glass, audited |
 | MFA lost-device recovery | IMPLEMENTED | `GET /security/users/mfa` inventory + admin `POST /security/users/:id/mfa-reset` (no self-reset; bumps `tokenVersion`, audited) and a Security UI recovery card |
-| Zero-trust / device trust | PARTIAL | MFA (optional and enforceable) plus session revocation exist; no device posture/attestation, per-device trust or conditional access |
+| Session registry + per-session revocation | IMPLEMENTED | `sessions` rows keyed by JWT `jti`; `GET /security/sessions`, `DELETE /security/sessions/:id`; revoked tokens answer `401 SESSION_REVOKED` |
+| Idle timeout + session cap | IMPLEMENTED | `GET/PUT /security/session-policy` (5–43200 min idle, 0–100 sessions/user); enforced per request, idle sessions revoked server-side (`401 SESSION_IDLE_TIMEOUT`) |
+| Step-up re-authentication | IMPLEMENTED | `POST /auth/step-up` (password + TOTP/backup code) issues a 5-minute token bound to account, session and `tokenVersion`; gates staff privilege changes, MFA reset, backup restore, tenant delete and the AI kill switch. Enforced for MFA accounts, or platform-wide via `stepUpForRiskyOps` |
+| Zero-trust / device trust | PARTIAL | Sessions, revocation, idle timeout, session cap and step-up exist; still no device posture/attestation, managed-device trust or network-based conditional access |
 | SaaS entitlement metering | NOT IMPLEMENTED | No billing-of-tenants layer |
 
 ## Stages 4–10

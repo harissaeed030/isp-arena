@@ -83,7 +83,8 @@ Built with **React + Vite + Tailwind CSS** on the front, **Node.js + Express (JW
 - **Relational core** — SQLite schema with migrations, foreign keys, indexes and transactions
 - **Backups & recovery** — checksummed full snapshots, verified restores, automatic pre-restore safety snapshot, integrity checks
 - **Password reset** — hashed single-use tokens, 30-minute expiry, no user enumeration
-- **Session control** — token-version revocation ("revoke all sessions"), session history
+- **Session control** — real per-device session rows (keyed by JWT id): individual sign-out, 12 h idle timeout, 10-session cap, device/last-seen view, plus token-version "revoke all"
+- **Step-up authentication** — destructive operations (role changes, MFA reset, backup restore, tenant delete, AI kill switch) demand a fresh password + authenticator check when the account has MFA enrolled
 - **Dark / light theme** and role-specific dashboards (support queue, technician jobs)
 - **Operator CLI** — `status`, `migrate`, `backup`, `verify`, `restore`, `integrity`
 
@@ -158,7 +159,7 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (**281 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**53 tests**).
+Uses Node's built-in test runner (**292 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**54 tests**).
 
 Workflow rules run on a durable background scheduler (`GET/PUT /workflows/scheduler`, admin-only
 `POST /workflows/scheduler/tick`): a cross-process lease stops two workers from double-running,

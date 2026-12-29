@@ -15,7 +15,7 @@ const path = require('path');
 const express = require('express');
 const { readDB, updateDB, uid } = require('./db');
 const scheduler = require('./services/workflow-scheduler');
-const { authRequired, requireRole } = require('./middleware/auth');
+const { authRequired, requireRole, requireStepUp } = require('./middleware/auth');
 const { getStore } = require('./middleware/rate-store');
 const backup = require('./backup');
 const { eventConfig } = require('./middleware/events');
@@ -481,7 +481,7 @@ router.post('/ai/proposals/:id/reject', authRequired, requireRole('admin'), (req
   res.json({ proposal: stored, executed: false });
 });
 
-router.post('/ai/kill-switch', authRequired, requireRole('admin'), (req, res) => {
+router.post('/ai/kill-switch', authRequired, requireRole('admin'), requireStepUp('ai_kill_switch'), (req, res) => {
   const enabled = Boolean(req.body?.enabled);
   const state = updateDB((db) => {
     db.settings.ai = { ...aiConfig(db), killSwitch: enabled };
@@ -921,6 +921,12 @@ function platformStatus(req) {
       csrfRequireOrigin: process.env.CSRF_REQUIRE_ORIGIN !== undefined ? process.env.CSRF_REQUIRE_ORIGIN === 'true' : process.env.NODE_ENV === 'production',
       cookieSecure: process.env.COOKIE_SECURE !== undefined ? process.env.COOKIE_SECURE === 'true' : process.env.NODE_ENV === 'production',
       trustProxy: process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? '1' : 'false'),
+      sessions: (() => {
+        try {
+          const reg = require('./services/sessions');
+          return { registry: reg.available(), active: reg.listSessions({ limit: 500, activeOnly: true }).length };
+        } catch { return { registry: false, active: 0 }; }
+      })(),
     },
     ai: { enabled: ai.enabled, killSwitch: ai.killSwitch, maxRunsPerDay: ai.maxRunsPerDay, runsToday: aiRunsToday, tools: Object.keys(TOOLS).length, agents: AGENTS.length },
     integrations: (() => {

@@ -173,6 +173,46 @@ never yields a session.
 and hashes are never returned. Backup codes are stored as SHA-256 hashes and consumed on use. MFA state lives on the
 user record; no schema bump was required. Login/verify attempts are rate-limited per IP.
 
+### Sessions, step-up and conditional access
+
+Sessions are real rows in the SQLite `sessions` table, keyed by the JWT `jti`. That is what makes
+per-device sign-out and idle timeouts possible: a token can be cryptographically valid and still
+be refused.
+
+| Endpoint | Who | Notes |
+|---|---|---|
+| `GET /security/sessions` | `security.view` | Array of sessions with `device`, `ip`, `userAgent`, `createdAt`, `lastSeenAt`, `revokedAt`, `current`, `active`. Super admins see every tenant's sessions, everyone else only their own |
+| `DELETE /security/sessions/:id` | `security.manage` | Revokes one device (404 unknown, 409 already revoked). Admins may revoke anyone; other roles only their own |
+| `GET /security/session-policy` | `security.view` | `{ idleTimeoutMinutes, maxSessionsPerUser, stepUpForRiskyOps, sqliteAvailable }` |
+| `PUT /security/session-policy` | `security.manage` | Idle timeout 5–43200 min, cap 0–100 sessions/user (0 = unlimited), `stepUpForRiskyOps` boolean |
+
+Defaults: 12 hour idle timeout, 10 live sessions per user, step-up only for MFA-enrolled accounts.
+The idle timeout is enforced on every request; a session idle past the policy is revoked server-side
+and answered with `401 SESSION_IDLE_TIMEOUT`. A revoked session answers `401 SESSION_REVOKED`, even
+though the JWT has not expired. When SQLite is unavailable the registry degrades to the previous
+token-version-only behaviour (documented, not silent).
+
+**Step-up (fresh re-authentication)** — `POST /auth/step-up` with `{ password, code? }` returns a
+5-minute `stepUpToken` bound to the account, the issuing session and `tokenVersion`. Send it as
+`X-Step-Up-Token`.
+
+Enforcement applies when the account has MFA enrolled, or platform-wide after
+`PUT /security/session-policy {"stepUpForRiskyOps": true}`; accounts outside that scope keep working
+without the header (no breaking change for existing API clients).
+
+| Purpose | Protected operation |
+|---|---|
+| `staff_privilege` | `PUT /users/:id` (role, permissions, status) |
+| `mfa_reset` | `POST /security/users/:id/mfa-reset` |
+| `backup_restore` | `POST /backups/:id/restore` |
+| `tenant_delete` | `DELETE /tenants/:id` |
+| `ai_kill_switch` | `POST /ai/kill-switch` |
+
+Refusals: `403 STEP_UP_REQUIRED` (no header), `STEP_UP_EXPIRED`, `STEP_UP_INVALID`,
+`STEP_UP_WRONG_USER`, `STEP_UP_WRONG_SESSION`, `STEP_UP_REVOKED` (token version changed),
+`STEP_UP_WRONG_PURPOSE`. A backup code also completes step-up and is consumed. Wrong-password
+attempts are rate-limited in their own bucket so they can never lock the account out of login.
+
 ### Enforcing MFA for roles
 
 `GET /security/mfa-policy` (security viewers) and `PUT /security/mfa-policy` (admin) manage

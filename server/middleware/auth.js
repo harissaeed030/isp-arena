@@ -2,6 +2,7 @@ const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const { readDB } = require('../db');
 const { permissionsFor, can } = require('../tenancy');
+const sessions = require('../services/sessions');
 
 const DEV_SECRET = 'isp-arena-development-only-secret';
 
@@ -140,7 +141,7 @@ function csrfProtection(req, res, next) {
   next();
 }
 
-function signToken(user) {
+function signToken(user, { jti, extra = {} } = {}) {
   return jwt.sign(
     {
       id: user.id,
@@ -150,14 +151,95 @@ function signToken(user) {
       tenantId: user.tenantId || null,
       branchId: user.branchId || null,
       tv: user.tokenVersion || 0,
+      ...extra,
     },
     JWT_SECRET,
     {
       algorithm: 'HS256',
       expiresIn: process.env.JWT_EXPIRES_IN || '7d',
-      jwtid: crypto.randomBytes(12).toString('hex'),
+      jwtid: jti || crypto.randomBytes(12).toString('hex'),
     }
   );
+}
+
+/**
+ * Session policy (`settings.security`). Defaults are deliberately conservative
+ * but non-breaking: 12 h idle timeout, 10 live sessions per user, and step-up
+ * required only for accounts that already enrolled MFA.
+ */
+function sessionPolicy(db) {
+  const sec = db?.settings?.security || {};
+  const int = (v, fallback, min, max) => {
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : fallback;
+  };
+  return {
+    idleTimeoutMinutes: int(sec.idleTimeoutMinutes, 720, 5, 43_200),
+    maxSessionsPerUser: int(sec.maxSessionsPerUser, 10, 0, 100),
+    stepUpForRiskyOps: sec.stepUpForRiskyOps === true,
+  };
+}
+
+const STEP_UP_TTL_MS = 5 * 60_000;
+
+/** Short-lived proof of a fresh password (+ second factor) check. */
+function signStepUp(user, { jti = null, purpose = 'risky', ttlMs = STEP_UP_TTL_MS } = {}) {
+  const token = jwt.sign(
+    { scope: 'stepup', sub: user.id, tv: user.tokenVersion || 0, sid: jti, purpose },
+    JWT_SECRET,
+    { algorithm: 'HS256', expiresIn: Math.max(1, Math.ceil(ttlMs / 1000)), jwtid: crypto.randomBytes(12).toString('hex') },
+  );
+  return { token, expiresAt: new Date(Date.now() + ttlMs).toISOString() };
+}
+
+/**
+ * Verifies a step-up token against the *current* user and session, so a token
+ * cannot be replayed after a logout, a revoke-all, or by another account.
+ */
+function verifyStepUp(token, { user, jti = null, purpose = 'risky' } = {}) {
+  try {
+    const payload = jwt.verify(String(token), JWT_SECRET, { algorithms: ['HS256'] });
+    if (payload.scope !== 'stepup') return { ok: false, code: 'STEP_UP_INVALID' };
+    if (payload.sub !== user.id) return { ok: false, code: 'STEP_UP_WRONG_USER' };
+    if ((payload.tv || 0) !== (user.tokenVersion || 0)) return { ok: false, code: 'STEP_UP_REVOKED' };
+    if (payload.sid && jti && payload.sid !== jti) return { ok: false, code: 'STEP_UP_WRONG_SESSION' };
+    // 'risky' is the umbrella purpose issued by /auth/step-up; a route-specific
+    // purpose is only accepted when it matches exactly.
+    if (payload.purpose !== purpose && payload.purpose !== 'risky') return { ok: false, code: 'STEP_UP_WRONG_PURPOSE' };
+    return { ok: true, payload };
+  } catch (err) {
+    return { ok: false, code: err?.name === 'TokenExpiredError' ? 'STEP_UP_EXPIRED' : 'STEP_UP_INVALID' };
+  }
+}
+
+/**
+ * Gate for destructive operations. Enforcement applies when the account has MFA
+ * enrolled, or when an admin forces it platform-wide; otherwise the request
+ * proceeds so existing API clients without step-up keep working.
+ */
+function requireStepUp(purpose = 'risky') {
+  return (req, res, next) => {
+    const db = readDB();
+    const policy = sessionPolicy(db);
+    const user = db.users.find((u) => u.id === req.user?.id);
+    const enforced = Boolean(user?.mfa?.enabled) || policy.stepUpForRiskyOps;
+    if (!enforced) return next();
+    const token = req.headers['x-step-up-token'];
+    if (!token) {
+      return res.status(403).json({
+        error: 'This action needs a fresh re-authentication.',
+        code: 'STEP_UP_REQUIRED',
+        purpose,
+        hint: 'POST /api/auth/step-up with your password (and MFA code), then send X-Step-Up-Token.',
+      });
+    }
+    const result = verifyStepUp(token, { user: user || {}, jti: req.jti || null, purpose });
+    if (!result.ok) {
+      return res.status(403).json({ error: 'Re-authentication expired or invalid. Confirm your password again.', code: result.code, purpose });
+    }
+    req.stepUp = { purpose, at: new Date().toISOString() };
+    next();
+  };
 }
 
 function authRequired(req, res, next) {
@@ -176,6 +258,31 @@ function authRequired(req, res, next) {
     if ((user.tokenVersion || 0) !== (payload.tv || 0)) {
       return res.status(401).json({ error: 'Session expired. Please sign in again.' });
     }
+    // Per-session state: revocation and idle timeout. Tokens issued before the
+    // session registry existed (or when SQLite is unavailable) have no row and
+    // fall back to the token-version check above.
+    if (payload.jti) {
+      const row = sessions.getSession(payload.jti);
+      if (row) {
+        if (row.revoked_at) {
+          return res.status(401).json({ error: 'This session was signed out. Please sign in again.', code: 'SESSION_REVOKED' });
+        }
+        const policy = sessionPolicy(db);
+        const lastSeen = Date.parse(row.last_seen_at || row.created_at);
+        if (policy.idleTimeoutMinutes > 0 && Number.isFinite(lastSeen)
+          && Date.now() - lastSeen > policy.idleTimeoutMinutes * 60_000) {
+          sessions.revokeSession(payload.jti);
+          return res.status(401).json({
+            error: `Session idle for more than ${policy.idleTimeoutMinutes} minutes. Please sign in again.`,
+            code: 'SESSION_IDLE_TIMEOUT',
+          });
+        }
+        // One write per minute per session instead of one per request.
+        if (!Number.isFinite(lastSeen) || Date.now() - lastSeen > 60_000) sessions.touchSession(payload.jti);
+        req.session = sessions.publicSession(row);
+      }
+    }
+    req.jti = payload.jti || null;
     // Policy gate: when an admin requires MFA for this role, an unenrolled user may
     // still sign in but can only reach the enrollment surface until they enroll.
     const requiredRoles = db.settings?.security?.requireMfaForRoles;
@@ -235,7 +342,8 @@ function requirePermission(...permissions) {
 }
 
 module.exports = {
-  signToken, authRequired, requireRole, requirePermission, JWT_SECRET, resolveSecret,
+  signToken, authRequired, requireRole, requirePermission, requireStepUp,
+  signStepUp, verifyStepUp, sessionPolicy, STEP_UP_TTL_MS, JWT_SECRET, resolveSecret,
   csrfProtection, setSessionCookies, clearSessionCookies, parseCookies,
   SESSION_COOKIE, CSRF_COOKIE, CSRF_HEADER, sessionMaxAgeMs, cookieBase,
 };

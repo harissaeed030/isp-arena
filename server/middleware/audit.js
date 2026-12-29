@@ -50,6 +50,9 @@ const LABELS = [
   [/^DELETE \/api\/workflows\/rules\/[^/]+$/, 'Deleted workflow rule'],
   [/^PUT \/api\/workflows\/scheduler$/, 'Updated workflow scheduler'],
   [/^POST \/api\/workflows\/scheduler\/tick$/, 'Forced workflow scheduler tick'],
+  [/^POST \/api\/auth\/step-up$/, 'Step-up re-authentication'],
+  [/^DELETE \/api\/security\/sessions\/[^/]+$/, 'Revoked a session'],
+  [/^PUT \/api\/security\/session-policy$/, 'Updated session policy'],
 ];
 
 function describe(method, path) {
