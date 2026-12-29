@@ -1,4 +1,4 @@
-# Production readiness report — hardening pass 3
+# Production readiness report — hardening pass 4 (enterprise expansion)
 
 _Branch `arena/13132f0f-isp-arena`. Statuses: **PASS** (implemented + tested), **FAIL**, **BLOCKED** (hardware/credentials), **NOT IMPLEMENTED**, **NOT TESTED**._
 
@@ -44,11 +44,15 @@ Memory (single instance) and SQLite (atomic UPSERT across instances) stores; req
 
 ## Testing & CI
 
-`npm test` **170/170**, `npm run test:client` **40/40**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
+`npm test` **186/186**, `npm run test:client` **42/42**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
 - CI: [run 52423707232](https://github.com/harissaeed030/isp-arena/actions/runs/52423707232) — all steps green on `be93f33` (previous pass: run 52420717521 on `3d97c2b`).
-- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 170/170 backend, client 40/40, build OK; no `.lock`/`.tmp` leftovers.
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 186/186 backend, client 42/42, build OK; no `.lock`/`.tmp` leftovers.
 - A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
+
+## Enterprise expansion
+
+Implemented and tested: KYC, encrypted PPPoE credentials, subscriber history, CSV import/export, discount/tax invoices, idempotent late fees, cashbook, SLA deadlines + escalation, read-only AI insights/ask, enterprise analytics (MRR/ARPU/branch/SLA), attendance/leave, payroll preview, OLT/ONU **metadata**, gateway status. Partial: recurring card billing, serial/MAC inventory, internal ticket notes, generic approval workflows, payroll. Blocked: MikroTik/RADIUS/OLT live, payment gateway. Not implemented: PDF/Excel exports, vendor OLT protocols, latency/packet-loss polling, fibre mapping. Full matrix: [ENTERPRISE.md](ENTERPRISE.md).
 
 ## Module classification (unchanged unless noted)
 

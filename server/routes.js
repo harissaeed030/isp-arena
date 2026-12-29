@@ -73,7 +73,9 @@ function enrichCustomer(db, c) {
   const sub = db.subscriptions.find((s) => s.customerId === c.id);
   const openTickets = db.tickets.filter((t) => t.customerId === c.id && !['resolved', 'closed'].includes(t.status)).length;
   const overdue = db.invoices.filter((i) => i.customerId === c.id && i.status === 'overdue').length;
-  return { ...c, plan, subscription: sub || null, openTickets, overdueCount: overdue };
+  // Never serialise the encrypted PPPoE secret, even to admins.
+  const { pppoeSecretEnc, ...safe } = c;
+  return { ...safe, pppoeConfigured: Boolean(pppoeSecretEnc), plan, subscription: sub || null, openTickets, overdueCount: overdue };
 }
 
 // ---------- auth ----------
@@ -353,7 +355,14 @@ router.post('/customers', authRequired, requireRole('admin', 'manager', 'support
   res.status(201).json(created);
 });
 
-const CUSTOMER_EDITABLE = ['name', 'email', 'phone', 'cnic', 'city', 'area', 'address', 'planId', 'status', 'notes'];
+const CUSTOMER_EDITABLE = ['name', 'email', 'phone', 'cnic', 'city', 'area', 'address', 'planId', 'status', 'notes', 'discountPercent', 'kycStatus'];
+
+// PPPoE ciphertext and other write-only fields never leave the API.
+function sanitizeCustomer(c) {
+  if (!c) return c;
+  const { pppoeSecretEnc, ...safe } = c;
+  return { ...safe, pppoeConfigured: Boolean(pppoeSecretEnc) };
+}
 const CUSTOMER_STATUSES = ['active', 'pending', 'suspended', 'churned'];
 
 router.put('/customers/:id', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {
@@ -507,7 +516,17 @@ router.post('/invoices/generate', authRequired, requireRole('admin', 'manager'),
       if (exists) { skipped++; return; }
       const plan = db.plans.find((p) => p.id === c.planId);
       const price = plan ? plan.price : 0;
-      db.invoices.push({ id: uid('inv'), customerId: c.id, planId: c.planId, month: targetMonth, issueDate: `${targetMonth}-05`, dueDate: `${targetMonth}-20`, amount: price, paidAmount: 0, status: 'pending', method: null, createdAt: new Date().toISOString().slice(0, 10), tenantId: recordTenant(c), branchId: c.branchId || null });
+      const billing = db.settings.billing || {};
+      const discountPercent = Math.min(100, Math.max(0, Number(c.discountPercent) || 0));
+      const taxPercent = Math.max(0, Number(billing.taxPercent) || 0);
+      const amount = Math.round(price * (1 - discountPercent / 100) * (1 + taxPercent / 100) * 100) / 100;
+      db.invoices.push({
+        id: uid('inv'), customerId: c.id, planId: c.planId, month: targetMonth,
+        issueDate: `${targetMonth}-05`, dueDate: `${targetMonth}-20`,
+        amount, baseAmount: price, discountPercent, taxPercent,
+        paidAmount: 0, status: 'pending', method: null,
+        createdAt: new Date().toISOString().slice(0, 10), tenantId: recordTenant(c), branchId: c.branchId || null,
+      });
       created++;
     });
     return { created, skipped, month: targetMonth };
@@ -687,9 +706,12 @@ router.post('/tickets', authRequired, (req, res) => {
   const customer = before.customers.find((c) => c.id === customerId);
   if (!customer || !canAccessCustomer(req, customer)) return res.status(404).json({ error: 'Customer not found.' });
   const created = updateDB((db) => {
+    const priority = SLA_HOURS[b.priority] ? b.priority : 'medium';
+    const sla = slaDueAt(priority);
     const t = {
       id: uid('tkt'), customerId, subject: b.subject, category: b.category || 'General',
-      priority: b.priority || 'medium', status: 'open', assignee: b.assignee || null,
+      priority, status: 'open', assignee: b.assignee || null,
+      slaDueAt: sla.dueAt, slaHours: sla.hours, slaBreached: false,
       createdAt: new Date().toISOString().slice(0, 10), updatedAt: new Date().toISOString().slice(0, 10),
       description: b.description || '', messages: [{ from: req.user.role === 'customer' ? 'customer' : 'support', text: b.description || b.subject, date: new Date().toISOString().slice(0, 10) }],
       tenantId: recordTenant(customer), branchId: customer.branchId || null,
@@ -699,6 +721,13 @@ router.post('/tickets', authRequired, (req, res) => {
   });
   res.status(201).json(created);
 });
+// First-response targets used for SLA tracking (hours from creation).
+const SLA_HOURS = { urgent: 2, high: 4, medium: 12, normal: 24, low: 72 };
+function slaDueAt(priority, from = new Date()) {
+  const hours = SLA_HOURS[priority] || SLA_HOURS.normal;
+  return { dueAt: new Date(from.getTime() + hours * 3600_000).toISOString(), hours };
+}
+
 const TICKET_EDITABLE = ['subject', 'category', 'priority', 'status', 'assignee', 'description'];
 const TICKET_STATUSES = ['open', 'in-progress', 'pending', 'resolved', 'closed'];
 
@@ -1054,7 +1083,8 @@ router.get('/portal/me', authRequired, (req, res) => {
   const usage = db.usage.find((u) => u.customerId === c.id);
   const sub = db.subscriptions.find((s) => s.customerId === c.id);
   const plan = db.plans.find((p) => p.id === c.planId);
-  res.json({ customer: c, invoices, tickets, usage: usage || null, subscription: sub || null, plan });
+  const { pppoeSecretEnc, ...customer } = c;
+  res.json({ customer: { ...customer, pppoeConfigured: Boolean(pppoeSecretEnc) }, invoices, tickets, usage: usage || null, subscription: sub || null, plan });
 });
 router.post('/portal/pay', authRequired, (req, res) => {
   if (req.user.role !== 'customer') return res.status(403).json({ error: 'Customer role required.' });

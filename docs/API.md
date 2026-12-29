@@ -13,6 +13,22 @@ Errors: `{ "error": "human readable message" }` with `400` (validation), `401`
 (unauthenticated/expired), `403` (permission), `404`, `409` (conflict), `429` (rate limited),
 `502` (upstream integration failure).
 
+## Enterprise expansion (additive)
+
+| Area | Endpoints |
+|---|---|
+| Subscribers | `GET /customers/:id/history`, `PUT/GET /customers/:id/pppoe`, `POST /customers/:id/kyc`, `PUT /customers/:id/kyc/:docId`, `GET /customers/:id/kyc`, `POST /customers/import` |
+| Billing | `POST /invoices/apply-late-fees`, `GET /cashbook?date=` |
+| SLA | `GET /sla/policy`, `POST /tickets/:id/escalate` |
+| Assistant | `GET /assistant/insights`, `POST /assistant/ask` (read-only) |
+| Analytics | `GET /analytics/enterprise` |
+| Exports | `GET /exports/customers.csv`, `GET /exports/financial.csv`, `GET /exports/branches.csv` |
+| HR | `GET/POST /staff/attendance`, `GET /leaves`, `POST /leaves`, `PUT /leaves/:id`, `GET /staff/payroll/preview` |
+| OLT/ONU | `GET/POST /olts`, `PUT /olts/:id`, `GET/POST /onus`, `PUT /onus/:id`, `GET /integrations/olt` |
+| Gateway | `GET /integrations/gateway` |
+
+PPPoE secrets are encrypted (AES-256-GCM) and never returned; KYC numbers are masked until verified; the assistant and all exports are read-only.
+
 ## Authentication
 
 Browser clients authenticate with the `isp_session` HttpOnly cookie issued by `POST /api/auth/login` and must send `X-CSRF-Token` (value of the `isp_csrf` cookie) on POST/PUT/PATCH/DELETE. Scripts may keep using `Authorization: Bearer <token>` (exempt from CSRF). `POST /api/auth/logout` clears cookies; `POST /api/auth/logout-all` revokes every device; `GET /api/auth/csrf` rotates the token.

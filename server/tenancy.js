@@ -103,6 +103,8 @@ function inScope(record, scope) {
 }
 
 /** Idempotent migration of the JSON store for tenancy + sessions. */
+const SCHEMA_VERSION = 4;
+
 function migrateJSON(db) {
   let changed = false;
   const now = new Date().toISOString();
@@ -151,7 +153,8 @@ function migrateJSON(db) {
     });
     changed = true;
   }
-  if (db.schemaVersion !== 3) { db.schemaVersion = 3; changed = true; }
+  // Bump when additive collections/fields are introduced (4 = OLT/ONU/HR data).
+  if (db.schemaVersion !== SCHEMA_VERSION) { db.schemaVersion = SCHEMA_VERSION; changed = true; }
   return changed;
 }
 

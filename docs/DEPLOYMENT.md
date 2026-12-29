@@ -24,6 +24,7 @@ Node **≥ 22.22.2** (`node:sqlite` + the test toolchain). The Dockerfile uses `
 | `CORS_ORIGINS` | if SPA on another origin | comma-separated allowlist (credentials enabled) |
 | `FRAME_ANCESTORS` | if embedded | CSP `frame-ancestors` value |
 | `TRUST_PROXY` | `1` behind nginx | number of trusted hops; never `true` |
+| `PPPOE_SECRET` | recommended | key material for encrypting PPPoE credentials at rest (falls back to `JWT_SECRET`) |
 | `RATE_LIMIT_STORE` | `sqlite` for multi-instance | shared counters; production fails if SQLite is unavailable |
 | `CSRF_REQUIRE_ORIGIN` | optional | default true in production; rejects cookie requests without a matching Origin |
 | `PUBLIC_ORIGIN` | recommended | canonical origin used by the CSRF Origin check |
