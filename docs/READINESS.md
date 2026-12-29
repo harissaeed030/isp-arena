@@ -46,8 +46,8 @@ Memory (single instance) and SQLite (atomic UPSERT across instances) stores; req
 
 `npm test` **170/170**, `npm run test:client` **40/40**, `npm run build` OK, migrations/integrity/preflight via the repo scripts.
 
-- CI: recorded on PR #8 (this branch); previous pass: run 52420717521 on `3d97c2b`.
-- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 170/170 backend, client 40/40, build OK.
+- CI: [run 52423707232](https://github.com/harissaeed030/isp-arena/actions/runs/52423707232) — all steps green on `be93f33` (previous pass: run 52420717521 on `3d97c2b`).
+- Clean-clone verification (`git clone` → `npm ci` → migrate → `npm test`): 170/170 backend, client 40/40, build OK; no `.lock`/`.tmp` leftovers.
 - A clean-clone failure in this pass was fixed, not hidden: `api.test.js` hard-coded another customer's invoice id, which flaked when seed ownership differed; it now resolves ownership via `/portal/me`.
 
 ## Module classification (unchanged unless noted)
