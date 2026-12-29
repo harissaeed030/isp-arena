@@ -18,6 +18,7 @@
     "backup": "node server/cli.js backup",
     "test:client": "npm --prefix client test",
     "test:all": "npm test && npm run test:client",
+    "eval:agents": "node server/eval/agent-eval.cli.js",
     "preflight": "node server/cli.js preflight",
     "docker:build": "docker build -t isp-arena:latest .",
     "docker:up": "docker compose up -d --build",
