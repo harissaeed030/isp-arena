@@ -40,6 +40,10 @@ const LABELS = [
   [/^POST \/api\/ai\/agents\/[^/]+\/run$/, 'Ran AI agent'],
   [/^POST \/api\/ai\/proposals\/[^/]+\/approve$/, 'Approved AI action proposal'],
   [/^POST \/api\/ai\/proposals\/[^/]+\/reject$/, 'Rejected AI action proposal'],
+  [/^POST \/api\/workflows\/run$/, 'Evaluated workflow rules'],
+  [/^POST \/api\/workflows\/rules$/, 'Created workflow rule'],
+  [/^PUT \/api\/workflows\/rules\/[^/]+$/, 'Updated workflow rule'],
+  [/^DELETE \/api\/workflows\/rules\/[^/]+$/, 'Deleted workflow rule'],
 ];
 
 function describe(method, path) {

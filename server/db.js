@@ -13,6 +13,7 @@ const REQUIRED_COLLECTIONS = [
   'nodes', 'jobs', 'notifications', 'usage', 'settings', 'expenses', 'leads',
   'inventory', 'auditLog', 'reminders', 'suspensionLog', 'passwordResets', 'sessions',
   'olts', 'onus', 'attendance', 'leaves', 'aiRuns', 'aiProposals', 'workflows', 'events',
+  'workflowRules', 'workflowRuns',
 ];
 
 function ensureDir() {

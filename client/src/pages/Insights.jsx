@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity } from 'lucide-react';
+import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity, GitBranch } from 'lucide-react';
 import { api, money, num, fmtDateTime } from '../lib/api';
 import { Badge, Card, SectionTitle, Spinner, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -20,6 +20,8 @@ export default function Insights() {
   const [asking, setAsking] = useState(false);
   const [queue, setQueue] = useState(null);
   const [events, setEvents] = useState([]);
+  const [workflows, setWorkflows] = useState(null);
+  const [wfMessage, setWfMessage] = useState('');
   const [decision, setDecision] = useState('');
 
   const canDecide = ['admin', 'super_admin'].includes(user?.role);
@@ -29,7 +31,19 @@ export default function Insights() {
     api.get('/assistant/insights').then(setData).catch((e) => setErr(e.message));
     loadQueue();
     api.get('/events?limit=8').then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
+    api.get('/workflows/rules').then(setWorkflows).catch(() => setWorkflows({ rules: [] }));
   }, []);
+
+  const dryRun = async () => {
+    setWfMessage('');
+    try {
+      const out = await api.post('/workflows/run', { dryRun: true });
+      const matched = out.outcomes.filter((o) => o.matched).length;
+      setWfMessage(`${matched} of ${out.rulesEvaluated} rule(s) matched in a dry run — nothing was created.`);
+    } catch (e) {
+      setWfMessage(e.message);
+    }
+  };
 
   const decide = async (id, action) => {
     setDecision('');
@@ -140,6 +154,38 @@ export default function Insights() {
         )}
         {decision && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{decision}</p>}
         <p className="mt-3 text-[11px] text-slate-500">Dual control: the person who ran the agent cannot approve their own proposal. Billing, customer outreach and network changes always stay manual.</p>
+      </Card>
+
+
+      <Card className="p-5">
+        <div className="mb-3 flex flex-wrap items-center gap-2">
+          <GitBranch size={16} className="text-brand-600" />
+          <h3 className="font-bold">Workflow rules</h3>
+          <Badge tone="slate">proposals only</Badge>
+          {workflows?.rules?.length ? <span className="text-xs text-slate-500">{workflows.rules.length} rule(s)</span> : null}
+          {canDecide && workflows?.rules?.length ? (
+            <button className="btn-ghost btn-sm ml-auto" onClick={dryRun}>Dry run</button>
+          ) : null}
+        </div>
+        {!workflows ? <p className="text-sm text-slate-500">Loading rules…</p> : workflows.rules.length === 0 ? (
+          <EmptyState title="No workflow rules" hint="A rule turns a burst of real events into an approval-gated proposal." />
+        ) : (
+          <ul className="divide-y divide-slate-100 text-sm dark:divide-slate-800">
+            {workflows.rules.map((r) => (
+              <li key={r.id} className="flex items-start justify-between gap-3 py-2">
+                <div>
+                  <p className="font-medium">{r.name}</p>
+                  <p className="text-[11px] text-slate-500">
+                    {r.count}× {r.eventType} within {r.windowMinutes}m → {r.proposalAction.replace(/_/g, ' ')}
+                  </p>
+                </div>
+                <Badge tone={r.enabled ? 'green' : 'slate'}>{r.enabled ? 'enabled' : 'paused'}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+        {wfMessage && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{wfMessage}</p>}
+        <p className="mt-2 text-[11px] text-slate-500">Rules cannot execute anything; matching creates a proposal that still needs a second admin.</p>
       </Card>
 
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">

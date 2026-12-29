@@ -38,6 +38,7 @@ PPPoE secrets are encrypted (AES-256-GCM) and never returned; KYC numbers are ma
 | AI governance | `POST /ai/kill-switch` | Admin (super admin / tenant admin); per-tenant daily budget and kill switch |
 | AI approvals | `GET /ai/proposals?status=`, `POST /ai/proposals/:id/approve`, `POST /ai/proposals/:id/reject` | Admin-only decisions; dual control; 7-day TTL; only `open_review_ticket` is executable |
 | Digital twin | `GET /twin/state`, `POST /twin/simulate` | Graph built from OLT/ONU/customer rows plus configured nodes; simulations are read-only |
+| Workflow rules | `GET/POST /workflows/rules`, `PUT/DELETE /workflows/rules/:id`, `POST /workflows/run`, `GET /workflows/runs` | Rules only create approval-gated proposals (`source: workflow`); no execution, no scheduler. Admin writes, admin+manager reads. `dryRun: true` reports matches without creating anything |
 | Events | `GET /events?type=&since=&limit=` | Append-only log of successful writes; tenant-scoped; bounded by `settings.events` (`retentionDays` 30, `maxRows` 5000, min 50); no mutation routes |
 | Platform | `GET /platform/status`, `GET /platform/health/deep` | Deep health returns `503` when any probe fails; tenant count only for platform owners |
 

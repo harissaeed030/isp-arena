@@ -65,11 +65,14 @@ const call = (method, url, body) => fetch(`${base}/api${url}`, {
 
 test('the upgrade backfills V5 state without touching business data', () => {
   const db = readDB();
-  assert.equal(db.schemaVersion, 7);
+  assert.equal(db.schemaVersion, 8);
   assert.deepEqual(db.aiRuns, []);
   assert.deepEqual(db.aiProposals, []);
   assert.deepEqual(db.events, []);
   assert.deepEqual(db.workflows, []);
+  assert.deepEqual(db.workflowRules, []);
+  assert.deepEqual(db.workflowRuns, []);
+  assert.deepEqual(db.settings.workflows, { enabled: true, maxRulesPerTenant: 20, maxProposalsPerRun: 10 });
   assert.equal(db.customers.length, before.customers);
   assert.equal(db.customers[0].name, before.customerName);
   assert.equal(db.invoices.length, before.invoices);

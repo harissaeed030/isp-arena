@@ -103,7 +103,7 @@ function inScope(record, scope) {
 }
 
 /** Idempotent migration of the JSON store for tenancy + sessions. */
-const SCHEMA_VERSION = 7;
+const SCHEMA_VERSION = 8;
 
 function migrateJSON(db) {
   let changed = false;
@@ -151,6 +151,10 @@ function migrateJSON(db) {
   }
   if (!db.settings.events) {
     db.settings.events = { enabled: true, retentionDays: 30, maxRows: 5000 };
+    changed = true;
+  }
+  if (!db.settings.workflows) {
+    db.settings.workflows = { enabled: true, maxRulesPerTenant: 20, maxProposalsPerRun: 10 };
     changed = true;
   }
   // Upgrade path: add the platform owner to *demo* databases only (never in production),
