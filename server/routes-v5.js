@@ -586,6 +586,222 @@ router.get('/events', authRequired, requireRole('admin', 'manager'), (req, res) 
   });
 });
 
+// ------------------------------------------------------------ workflow rules
+// Rules never act on the network, billing or customer records. A rule can only turn
+// a burst of real events into an approval-gated *proposal*, which a human must decide.
+const EVENT_TYPES = ['api.write', 'auth.login', 'auth.session', 'ai.agent_run', 'ai.proposal_decision', 'ai.kill_switch', 'workflow.run'];
+const RULE_ACTIONS = Object.keys(ACTIONS);
+
+function wfConfig(db) {
+  return { enabled: true, maxRulesPerTenant: 20, maxProposalsPerRun: 10, ...(db.settings?.workflows || {}) };
+}
+function publicRule(r) {
+  return {
+    id: r.id, name: r.name, eventType: r.eventType, count: r.count, windowMinutes: r.windowMinutes,
+    actionIncludes: r.actionIncludes || null, proposalAction: r.proposalAction,
+    proposalTitle: r.proposalTitle, proposalSummary: r.proposalSummary,
+    enabled: r.enabled !== false, createdBy: r.createdBy, createdAt: r.createdAt, lastRunAt: r.lastRunAt || null,
+  };
+}
+function cleanText(value) {
+  return String(value ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+}
+function validateRule(body, { partial = false } = {}) {
+  const b = body || {};
+  const out = {};
+  const has = (k) => Object.prototype.hasOwnProperty.call(b, k);
+  if (!partial || has('name')) {
+    const name = cleanText(b.name);
+    if (name.length < 3 || name.length > 80) return { error: 'name must be 3-80 characters.' };
+    out.name = name;
+  }
+  if (!partial || has('eventType')) {
+    const eventType = cleanText(b.eventType);
+    if (!EVENT_TYPES.includes(eventType)) return { error: `eventType must be one of: ${EVENT_TYPES.join(', ')}.` };
+    out.eventType = eventType;
+  }
+  if (!partial || has('count')) {
+    const count = Number(b.count ?? 1);
+    if (!Number.isInteger(count) || count < 1 || count > 1000) return { error: 'count must be an integer between 1 and 1000.' };
+    out.count = count;
+  }
+  if (!partial || has('windowMinutes')) {
+    const windowMinutes = Number(b.windowMinutes ?? 60);
+    if (!Number.isInteger(windowMinutes) || windowMinutes < 1 || windowMinutes > 1440) return { error: 'windowMinutes must be an integer between 1 and 1440.' };
+    out.windowMinutes = windowMinutes;
+  }
+  if (has('actionIncludes')) {
+    const actionIncludes = cleanText(b.actionIncludes);
+    if (actionIncludes.length > 60) return { error: 'actionIncludes must be 60 characters or fewer.' };
+    out.actionIncludes = actionIncludes || null;
+  }
+  if (!partial || has('proposalAction')) {
+    const proposalAction = cleanText(b.proposalAction || 'open_review_ticket');
+    if (!RULE_ACTIONS.includes(proposalAction)) return { error: `proposalAction must be one of: ${RULE_ACTIONS.join(', ')}.` };
+    out.proposalAction = proposalAction;
+  }
+  if (has('proposalTitle')) {
+    const proposalTitle = cleanText(b.proposalTitle);
+    if (proposalTitle.length > 120) return { error: 'proposalTitle must be 120 characters or fewer.' };
+    out.proposalTitle = proposalTitle || null;
+  }
+  if (has('proposalSummary')) {
+    const proposalSummary = cleanText(b.proposalSummary);
+    if (proposalSummary.length > 240) return { error: 'proposalSummary must be 240 characters or fewer.' };
+    out.proposalSummary = proposalSummary || null;
+  }
+  if (has('enabled')) out.enabled = b.enabled !== false;
+  return { value: out };
+}
+
+function evaluateRules(db, req, { dryRun }) {
+  const cfg = wfConfig(db);
+  const rules = scoped(db.workflowRules || [], req).filter((r) => r.enabled !== false);
+  const now = Date.now();
+  const outcomes = [];
+  const created = [];
+  for (const rule of rules) {
+    const from = now - Number(rule.windowMinutes || 60) * 60_000;
+    const ruleTenant = rule.tenantId || DEFAULT_TENANT;
+    const needle = (rule.actionIncludes || '').toLowerCase();
+    const events = (db.events || []).filter((e) => (e.tenantId || DEFAULT_TENANT) === ruleTenant
+      && e.type === rule.eventType
+      && Date.parse(e.at) >= from
+      && (!needle || String(e.action || '').toLowerCase().includes(needle)));
+    if (events.length < rule.count) {
+      outcomes.push({ ruleId: rule.id, matched: false, observed: events.length, required: rule.count });
+      continue;
+    }
+    const already = (db.aiProposals || []).find((p) => p.workflowRuleId === rule.id && Date.parse(p.createdAt) >= from);
+    if (already) {
+      outcomes.push({ ruleId: rule.id, matched: true, observed: events.length, skipped: 'already_proposed', existingProposalId: already.id });
+      continue;
+    }
+    if (created.length >= Number(cfg.maxProposalsPerRun)) {
+      outcomes.push({ ruleId: rule.id, matched: true, observed: events.length, skipped: 'run_cap' });
+      continue;
+    }
+    const meta = ACTIONS[rule.proposalAction];
+    const proposal = {
+      id: uid('aip'), runId: null, tenantId: ruleTenant, agentId: 'workflow',
+      actionType: rule.proposalAction,
+      title: rule.proposalTitle || `${rule.name}: ${rule.proposalAction.replace(/_/g, ' ')}`,
+      summary: rule.proposalSummary || `${events.length} matching '${rule.eventType}' event(s) in ${rule.windowMinutes} minute(s).`,
+      executable: Boolean(meta?.executable), executionNote: meta?.reason || 'Manual handling only.',
+      status: 'pending',
+      proposedBy: { userId: `workflow:${rule.id}`, name: `Workflow: ${rule.name}`, role: 'system' },
+      workflowRuleId: rule.id, source: 'workflow',
+      evidence: { eventType: rule.eventType, observed: events.length, required: rule.count, windowMinutes: rule.windowMinutes },
+      createdAt: new Date(now).toISOString(), expiresAt: new Date(now + proposalTtlDays(db) * 86_400_000).toISOString(),
+      decision: null, execution: null,
+    };
+    if (!dryRun) {
+      db.aiProposals = db.aiProposals || [];
+      db.aiProposals.unshift(proposal);
+      created.push(proposal.id);
+      rule.lastRunAt = new Date(now).toISOString();
+    }
+    outcomes.push({ ruleId: rule.id, matched: true, observed: events.length, proposalId: dryRun ? null : proposal.id, proposalAction: proposal.actionType, executable: proposal.executable });
+  }
+  return { dryRun: Boolean(dryRun), rulesEvaluated: rules.length, outcomes, proposalsCreated: created };
+}
+
+router.get('/workflows/rules', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const cfg = wfConfig(db);
+  const rules = scoped(db.workflowRules || [], req);
+  res.json({
+    total: rules.length,
+    limits: { maxRulesPerTenant: cfg.maxRulesPerTenant, maxProposalsPerRun: cfg.maxProposalsPerRun, enabled: cfg.enabled },
+    eventTypes: EVENT_TYPES, proposalActions: RULE_ACTIONS,
+    rules: rules.slice(0, 100).map(publicRule),
+  });
+});
+
+router.post('/workflows/rules', authRequired, requireRole('admin'), (req, res) => {
+  const parsed = validateRule(req.body);
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const dbBefore = readDB();
+  const cfg = wfConfig(dbBefore);
+  if (!cfg.enabled) return res.status(403).json({ error: 'Workflow rules are disabled by policy.', code: 'WORKFLOWS_DISABLED' });
+  const existing = scoped(dbBefore.workflowRules || [], req).filter((r) => (r.tenantId || DEFAULT_TENANT) === tenantOf(req));
+  if (existing.length >= Number(cfg.maxRulesPerTenant)) {
+    return res.status(409).json({ error: `Tenant rule limit reached (${cfg.maxRulesPerTenant}).`, code: 'RULE_LIMIT' });
+  }
+  const v = parsed.value;
+  const rule = {
+    id: uid('wfr'), tenantId: tenantOf(req),
+    name: v.name, eventType: v.eventType, count: v.count, windowMinutes: v.windowMinutes,
+    actionIncludes: v.actionIncludes || null,
+    proposalAction: v.proposalAction,
+    proposalTitle: v.proposalTitle || null, proposalSummary: v.proposalSummary || null,
+    enabled: v.enabled !== false,
+    createdBy: { userId: req.user.id, name: req.user.name, role: req.user.role },
+    createdAt: new Date().toISOString(), lastRunAt: null,
+  };
+  updateDB((db) => {
+    db.workflowRules = db.workflowRules || [];
+    db.workflowRules.unshift(rule);
+  });
+  res.status(201).json(publicRule(rule));
+});
+
+router.put('/workflows/rules/:id', authRequired, requireRole('admin'), (req, res) => {
+  const parsed = validateRule(req.body, { partial: true });
+  if (parsed.error) return res.status(400).json({ error: parsed.error });
+  const before = readDB();
+  const found = (before.workflowRules || []).find((r) => r.id === req.params.id);
+  if (!found || !canSee(req, found)) return res.status(404).json({ error: 'Rule not found.' });
+  const updated = updateDB((db) => {
+    const rule = (db.workflowRules || []).find((r) => r.id === found.id);
+    if (!rule) return null;
+    Object.assign(rule, parsed.value);
+    return publicRule(rule);
+  });
+  if (!updated) return res.status(404).json({ error: 'Rule not found.' });
+  res.json(updated);
+});
+
+router.delete('/workflows/rules/:id', authRequired, requireRole('admin'), (req, res) => {
+  const before = readDB();
+  const found = (before.workflowRules || []).find((r) => r.id === req.params.id);
+  if (!found || !canSee(req, found)) return res.status(404).json({ error: 'Rule not found.' });
+  updateDB((db) => { db.workflowRules = (db.workflowRules || []).filter((r) => r.id !== found.id); });
+  res.json({ deleted: found.id });
+});
+
+router.post('/workflows/run', authRequired, requireRole('admin'), (req, res) => {
+  const dryRun = req.body?.dryRun === true;
+  const db = readDB();
+  const cfg = aiConfig(db);
+  const wf = wfConfig(db);
+  if (!wf.enabled) return res.status(403).json({ error: 'Workflow rules are disabled by policy.', code: 'WORKFLOWS_DISABLED' });
+  if (!dryRun && (!cfg.enabled || cfg.killSwitch)) {
+    return res.status(403).json({ error: 'Rules cannot create proposals while AI execution is disabled (dry runs are allowed).', code: 'AI_DISABLED' });
+  }
+  if (dryRun) {
+    return res.json(evaluateRules(db, req, { dryRun: true }));
+  }
+  let result = null;
+  updateDB((d) => {
+    result = evaluateRules(d, req, { dryRun: false });
+    d.workflowRuns = d.workflowRuns || [];
+    d.workflowRuns.unshift({
+      id: uid('wfn'), at: new Date().toISOString(), by: { userId: req.user.id, name: req.user.name, role: req.user.role },
+      tenantId: tenantOf(req), rulesEvaluated: result.rulesEvaluated,
+      proposalsCreated: result.proposalsCreated.length, outcomes: result.outcomes,
+    });
+    if (d.workflowRuns.length > 500) d.workflowRuns.length = 500;
+  });
+  res.json(result);
+});
+
+router.get('/workflows/runs', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const rows = scoped(db.workflowRuns || [], req);
+  res.json({ total: rows.length, runs: rows.slice(0, 50) });
+});
+
 // ------------------------------------------------------- platform observability
 function platformStatus(req) {
   const db = readDB();
@@ -613,6 +829,7 @@ function platformStatus(req) {
         customers: db.customers?.length || 0, invoices: db.invoices?.length || 0, payments: db.payments?.length || 0,
         users: db.users?.length || 0, aiRuns: db.aiRuns?.length || 0, aiProposals: db.aiProposals?.length || 0,
         events: db.events?.length || 0,
+        workflowRules: db.workflowRules?.length || 0, workflowRuns: db.workflowRuns?.length || 0,
       },
       sqlite: sqliteStatus,
     },

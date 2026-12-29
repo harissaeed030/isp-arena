@@ -45,6 +45,9 @@ beforeEach(() => {
   authState.role = 'admin';
   get.mockImplementation((p) => {
     if (p.startsWith('/ai/proposals')) return Promise.resolve(QUEUE);
+    if (p.startsWith('/workflows/rules')) {
+      return Promise.resolve({ total: 1, rules: [{ id: 'wfr_1', name: 'Burst of writes', eventType: 'api.write', count: 2, windowMinutes: 10, proposalAction: 'open_review_ticket', enabled: true }] });
+    }
     if (p.startsWith('/events')) {
       return Promise.resolve({ total: 1, counts: { api: 1 }, retention: { enabled: true, retentionDays: 30, maxRows: 5000 }, events: [
         { id: 'evt_1', at: '2026-12-28T10:00:00.000Z', type: 'api.write', action: 'Created customer', method: 'POST', path: '/customers', actorName: 'System Administrator' },
@@ -54,6 +57,7 @@ beforeEach(() => {
   });
   post.mockImplementation((p) => {
     if (p.startsWith('/ai/proposals/')) return Promise.resolve({ executed: true, proposal: { ...QUEUE.proposals[0], status: 'executed' } });
+    if (p === '/workflows/run') return Promise.resolve({ dryRun: true, rulesEvaluated: 2, outcomes: [{ matched: true }, { matched: false }], proposalsCreated: [] });
     return Promise.resolve({ answer: 'Billed 100000, collected 80000.', readOnly: true, topic: 'revenue', disclaimer: 'read-only' });
   });
 });
@@ -92,6 +96,15 @@ describe('AI Insights page', () => {
     render(<MemoryRouter><Insights /></MemoryRouter>);
     expect(await screen.findByText('Created customer')).toBeInTheDocument();
     expect(screen.getByText(/System Administrator · POST \/customers/)).toBeInTheDocument();
+  });
+
+  it('lists workflow rules and dry-runs them without creating anything', async () => {
+    render(<MemoryRouter><Insights /></MemoryRouter>);
+    expect(await screen.findByText('Burst of writes')).toBeInTheDocument();
+    expect(screen.getByText(/2× api\.write within 10m/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /dry run/i }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/workflows/run', { dryRun: true }));
+    expect(await screen.findByText(/1 of 2 rule\(s\) matched in a dry run/)).toBeInTheDocument();
   });
 
   it('does not offer approval controls to managers', async () => {
