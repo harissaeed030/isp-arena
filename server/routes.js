@@ -6,6 +6,8 @@ const { loginLimiter, loginEmailLimiter } = require('./middleware/security');
 const { permissionsFor, scopeFor, inScope } = require('./tenancy');
 const suspender = require('./services/suspender');
 const mailer = require('./services/mailer');
+const smsTransport = require('./integrations/sms');
+const whatsappTransport = require('./integrations/whatsapp');
 const crypto = require('crypto');
 
 const router = express.Router();
@@ -1077,6 +1079,39 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
     await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
   }
 
+  // SMS / WhatsApp delivery (only when the selected channel is configured with real credentials).
+  const channelResult = { attempted: 0, delivered: 0, failed: [], skipped: 0 };
+  if (channel === 'sms' || channel === 'whatsapp') {
+    const adapter = channel === 'sms' ? smsTransport : whatsappTransport;
+    const cfg = channel === 'sms' ? db.settings?.integrations?.sms : db.settings?.integrations?.whatsapp;
+    if (adapter.isConfigured(cfg)) {
+      const queue = targets
+        .map((inv) => ({ inv, customer: db.customers.find((c) => c.id === inv.customerId) }))
+        .filter((x) => x.customer?.phone)
+        .slice(0, MAX_EMAILS);
+      channelResult.skipped = targets.length - queue.length;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < queue.length) {
+          const { inv, customer } = queue[cursor++];
+          channelResult.attempted += 1;
+          try {
+            await adapter.send(cfg, {
+              to: customer.phone,
+              text: `Dear ${customer.name}, invoice ${inv.id} for ${inv.month} is overdue (${inv.amount - (inv.paidAmount || 0)} outstanding). Please pay to avoid suspension.`,
+            });
+            channelResult.delivered += 1;
+            outcomes.set(inv.id, `${channel}-sent`);
+          } catch (err) {
+            channelResult.failed.push({ invoiceId: inv.id, error: err.message, stage: err.stage });
+            outcomes.set(inv.id, `${channel}-failed`);
+          }
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(CONCURRENCY, queue.length) }, worker));
+    }
+  }
+
   const result = updateDB((d) => {
     d.reminders = d.reminders || [];
     let logged = 0;
@@ -1093,11 +1128,13 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
       if (d.notifications.length < 200) {
         const via = channel.toUpperCase();
         const delivery = outcomes.get(inv.id);
+        const sent = Boolean(delivery && delivery.endsWith('-sent'));
+        const failed = Boolean(delivery && delivery.endsWith('-failed'));
         d.notifications.unshift({
           id: uid('ntf'),
-          title: `Reminder ${delivery === 'email-sent' ? 'emailed' : 'recorded'} for ${customer?.name || 'customer'}`,
-          message: delivery === 'email-failed'
-            ? `Email failed for invoice ${inv.id} (${inv.month}) — see reminder log.`
+          title: `Reminder ${sent ? 'sent' : 'recorded'} for ${customer?.name || 'customer'}`,
+          message: failed
+            ? `${via} delivery failed for invoice ${inv.id} (${inv.month}) — see reminder log.`
             : `${via} reminder for invoice ${inv.id} (${inv.month}).`,
           type: 'billing', read: false, date: new Date().toISOString(),
         });
@@ -1107,7 +1144,7 @@ router.post('/invoices/remind', authRequired, requireRole('admin', 'manager', 's
     return { sent: logged, channel };
   });
 
-  res.json({ ...result, email: emailResult });
+  res.json({ ...result, email: emailResult, channelDelivery: channelResult });
 });
 
 router.get('/reminders', authRequired, requireRole('admin', 'manager', 'support'), (req, res) => {

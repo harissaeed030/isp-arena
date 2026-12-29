@@ -158,7 +158,7 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (63 tests) against the real Express app on an ephemeral port. Covers health, auth rejection, token enforcement, dashboard KPIs, role-based access control, the customer portal, invoice payments, inventory stats & assignment, lead conversion, expense → P&L propagation, bulk action permissions, audit trail capture, global search, invoice print payloads, profile/password validation and the rate limiter. New coverage: a real SMTP conversation against an in-process sink (dot-stuffing, RFC 2047 subjects, auth failures, fail-closed config), automation dry runs, grace periods, suspension/reconnection, payment-triggered reconnect and the email-based password reset. On the client, Vitest + Testing Library cover permissions, the UI kit, login, the customers list and the automation console (29 tests).
+Uses Node's built-in test runner (**125 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console and the integrations page (**39 tests**).
 
 Enterprise coverage: super-admin permissions, **tenant isolation**, permission gating on
 integrations/backups/security, password-reset lifecycle (single use + session revocation),
@@ -180,6 +180,8 @@ isp-arena/
 │   ├── db.js             # JSON persistence helpers
 │   ├── seed.js           # Demo data generator
 │   ├── api.test.js       # API test suite (31 tests)
+│   ├── security.test.js  # tenant isolation, JWT, mass assignment, payments (23)
+│   ├── migration.test.js # migration + backup/restore drills (5)
 │   ├── automation.api.test.js  # automation + SMTP reset tests (12)
 │   ├── services/         # mailer + suspender (with 20 focused tests)
 │   ├── routes-enterprise.js # tenancy, IPAM, integrations, backups
@@ -300,7 +302,8 @@ node server/cli.js preflight   # production readiness (secrets, build, demo pass
 | MikroTik RouterOS API | **implemented** (real protocol) — requires a reachable router + credentials |
 | FreeRADIUS | **implemented** — tables provisioned; point `rlm_sql_sqlite` at the app DB |
 | SMTP email | **implemented** (dependency-free client, live test/send) — requires credentials |
-| SMS / WhatsApp | config surface only — credentials not provided |
+| SMS | **implemented** (Twilio REST, live test) — requires account SID + token |
+| WhatsApp | **implemented** (Meta Cloud API, live test) — requires phone ID + token |
 | Payment gateways | internal ledger + portal payments; no gateway credentials supplied |
 | OLT / ONU / GPON | **not implemented** — no hardware/vendor access (see docs/OLT.md) |
 

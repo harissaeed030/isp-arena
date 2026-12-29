@@ -9,7 +9,11 @@ else is optional.
 > sandbox has no route to your VPS, so the commands below are the deploy path you
 > run on your host — the agent cannot execute them for you.
 
-## 0. Preflight (always)
+## 0. Runtime requirement
+
+Node **≥ 22.22.2** (`node:sqlite` + the test toolchain). The Dockerfile uses `node:22-bookworm-slim`; `.nvmrc` pins the LTS line for local work.
+
+## 0.1 Preflight (always)
 
 ```bash
 npm ci && npm ci --prefix client

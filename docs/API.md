@@ -65,6 +65,8 @@ Errors: `{ "error": "human readable message" }` with `400` (validation), `401`
 | Backups | `GET /backups`, `POST /backups`, `POST /backups/:id/verify`, `POST /backups/:id/restore`, `DELETE /backups/:id`, `GET /backups/integrity` | `backups.view` / `backups.manage` |
 | Security | `GET /security/status`, `GET /security/sessions` | `security.view` |
 | SMTP | `PUT /integrations/smtp`, `POST /integrations/smtp/test`, `POST /integrations/smtp/send` | `integrations.manage` |
+| SMS | `PUT /integrations/sms`, `POST /integrations/sms/test` | `integrations.manage` |
+| WhatsApp | `PUT /integrations/whatsapp`, `POST /integrations/whatsapp/test` | `integrations.manage` |
 | Automation | `GET /automation/status`, `GET /automation/history`, `PUT /automation/settings`, `POST /automation/run` | `billing.view` / `settings.manage` / `billing.update` |
 
 ### Automation endpoints

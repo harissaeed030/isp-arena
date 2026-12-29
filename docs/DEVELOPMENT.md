@@ -83,10 +83,12 @@ router.get('/thing', authRequired, requirePermission('thing.view'), handler);
 Backend: `node:test` + built-in `fetch`. Tests boot the real Express app on an ephemeral port, so they exercise middleware, auth and storage together. `NODE_ENV=test` disables rate limiting and request logging.
 
 ```bash
-npm test           # 63 API/service tests
-npm run test:client # 29 React tests (Vitest + Testing Library + jsdom)
+npm test            # 125 backend tests (API, security, migration, services, adapters)
+npm run test:client # 39 React tests (Vitest + Testing Library + jsdom)
 npm run test:all    # both
 ```
+
+Node **22.22.2+** is mandatory: `node:sqlite` ships from 22.5 and jsdom 31 requires ^22.22.2. CI, Docker and `.nvmrc` all use Node 22 LTS.
 
 `server/services/mailer.test.js` talks to an in-process SMTP sink, so the protocol path (EHLO/AUTH/MAIL/RCPT/DATA/QUIT, dot-stuffing, RFC 2047 subjects) is exercised for real. `server/services/suspender.test.js` and `server/automation.api.test.js` write to a temporary database via `ISP_DB_FILE` — they never touch `server/data/db.json` or production data.
 
