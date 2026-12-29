@@ -46,7 +46,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
 | OpenAPI / SDK / contract tests | NOT IMPLEMENTED | API is documented in `docs/API.md` only |
-| Zero-trust / MFA / device trust | NOT IMPLEMENTED | Session hardening and CSRF exist; MFA does not |
+| MFA (TOTP) + backup codes | IMPLEMENTED | `/auth/mfa/setup|enable|verify|disable`; password alone yields no session; encrypted secrets, hashed single-use backup codes, challenge tokens bound to `tokenVersion`; Login + Security UI |
+| Zero-trust / device trust | PARTIAL | MFA and session revocation exist; no device posture/attestation, no per-device trust or conditional access |
 | SaaS entitlement metering | NOT IMPLEMENTED | No billing-of-tenants layer |
 
 ## Stages 4–10

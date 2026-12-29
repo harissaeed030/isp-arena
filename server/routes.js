@@ -1,10 +1,13 @@
 const express = require('express');
 const bcrypt = require('bcryptjs');
 const { readDB, updateDB, uid } = require('./db');
+const jwt = require('jsonwebtoken');
 const {
   signToken, authRequired, requireRole, setSessionCookies, clearSessionCookies,
-  CSRF_COOKIE, CSRF_HEADER,
+  CSRF_COOKIE, CSRF_HEADER, JWT_SECRET,
 } = require('./middleware/auth');
+const mfa = require('./mfa');
+const { encryptSecret, decryptSecret } = require('./services/secrets');
 const {
   loginLimiter, loginEmailLimiter, rateLimit,
 } = require('./middleware/security');
@@ -97,6 +100,26 @@ const passwordLimiter = rateLimit({
   message: 'Too many password requests. Please wait and try again.',
 });
 
+function issueSession(req, res, user, extra = {}) {
+  const token = signToken(user);
+  try {
+    require('./db/sqlite').getDB().prepare('INSERT INTO sessions (id, user_id, tenant_id, token_version, ip, user_agent, created_at) VALUES (?,?,?,?,?,?,?)')
+      .run(`ses_${Date.now().toString(36)}`, user.id, user.tenantId || null, user.tokenVersion || 0, req.ip, String(req.headers['user-agent'] || '').slice(0, 200), new Date().toISOString());
+  } catch { /* SQLite optional */ }
+  // HttpOnly session cookie + CSRF token (the bearer token stays for API clients
+  // and is no longer persisted by the SPA).
+  setSessionCookies(res, token);
+  res.json({
+    token,
+    ...extra,
+    user: {
+      id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar,
+      customerId: user.customerId || null, tenantId: user.tenantId || null, branchId: user.branchId || null,
+      permissions: permissionsFor(user),
+    },
+  });
+}
+
 router.post('/auth/login', loginLimiter, loginEmailLimiter, (req, res) => {
   const { email, password } = req.body || {};
   if (!email || !password) return res.status(400).json({ error: 'Email and password required.' });
@@ -109,22 +132,130 @@ router.post('/auth/login', loginLimiter, loginEmailLimiter, (req, res) => {
   if (!bcrypt.compareSync(password, user.password)) return res.status(401).json({ error: 'Invalid email or password.' });
   if (user.active === false) return res.status(403).json({ error: 'Account disabled. Contact admin.' });
   req.auditTenantId = user.tenantId || null; // audit the login under the real tenant
-  const token = signToken(user);
-  try {
-    require('./db/sqlite').getDB().prepare('INSERT INTO sessions (id, user_id, tenant_id, token_version, ip, user_agent, created_at) VALUES (?,?,?,?,?,?,?)')
-      .run(`ses_${Date.now().toString(36)}`, user.id, user.tenantId || null, user.tokenVersion || 0, req.ip, String(req.headers['user-agent'] || '').slice(0, 200), new Date().toISOString());
-  } catch { /* SQLite optional */ }
-  // HttpOnly session cookie + CSRF token (the bearer token stays for API clients
-  // and is no longer persisted by the SPA).
-  setSessionCookies(res, token);
-  res.json({
-    token,
-    user: {
-      id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar,
-      customerId: user.customerId || null, tenantId: user.tenantId || null, branchId: user.branchId || null,
-      permissions: permissionsFor(user),
-    },
+  if (user.mfa?.enabled) {
+    // Password alone is not a session: a 5-minute challenge token is returned and the
+    // second factor must be verified before cookies are issued.
+    const mfaToken = jwt.sign({ scope: 'mfa', id: user.id, tv: user.tokenVersion || 0 }, JWT_SECRET,
+      { algorithm: 'HS256', expiresIn: '5m', jwtid: crypto.randomBytes(12).toString('hex') });
+    res.locals.auditDetail = 'MFA challenge issued (no session)';
+    return res.json({ mfaRequired: true, mfaToken });
+  }
+  issueSession(req, res, user);
+});
+
+// ---------- MFA (TOTP, RFC 6238) ----------
+// Opt-in per user. Password verification alone never yields a session once enabled:
+// /auth/login returns a 5-minute challenge token and /auth/mfa/verify exchanges it
+// for cookies after a valid TOTP or single-use backup code.
+router.post('/auth/mfa/setup', authRequired, (req, res) => {
+  const user = readDB().users.find((u) => u.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+  if (user.mfa?.enabled) return res.status(409).json({ error: 'Two-factor authentication is already enabled.', code: 'MFA_ALREADY_ENABLED' });
+  const secret = mfa.generateSecret();
+  updateDB((db) => {
+    const u = db.users.find((x) => x.id === req.user.id);
+    u.mfa = {
+      enabled: false, pendingSecretEnc: encryptSecret(secret), pendingCreatedAt: new Date().toISOString(),
+      backupCodeHashes: [], enrolledAt: null, lastUsedAt: null,
+    };
   });
+  res.json({
+    secret,
+    otpauthUrl: mfa.otpauthUrl({ account: user.email, secret }),
+    digits: 6, period: 30, algorithm: 'SHA1',
+    note: 'Confirm with a current code from your authenticator to finish enrollment.',
+  });
+});
+
+router.post('/auth/mfa/enable', authRequired, (req, res) => {
+  const db = readDB();
+  const user = db.users.find((u) => u.id === req.user.id);
+  if (!user?.mfa?.pendingSecretEnc) {
+    return res.status(400).json({ error: 'Start enrollment with POST /auth/mfa/setup first.', code: 'MFA_NOT_STARTED' });
+  }
+  if (user.mfa.enabled) return res.status(409).json({ error: 'Two-factor authentication is already enabled.', code: 'MFA_ALREADY_ENABLED' });
+  let secret;
+  try { secret = decryptSecret(user.mfa.pendingSecretEnc); } catch { return res.status(400).json({ error: 'Stored enrollment secret is unreadable; start again.', code: 'MFA_NOT_STARTED' }); }
+  if (!mfa.verifyTotp(secret, req.body?.code)) {
+    return res.status(400).json({ error: 'That code is not valid. Check your authenticator clock and retry.', code: 'INVALID_CODE' });
+  }
+  const backupCodes = mfa.generateBackupCodes(10);
+  updateDB((d) => {
+    const u = d.users.find((x) => x.id === req.user.id);
+    u.mfa = {
+      enabled: true, secretEnc: u.mfa.pendingSecretEnc,
+      backupCodeHashes: backupCodes.map((c) => mfa.hashBackupCode(c)),
+      enrolledAt: new Date().toISOString(), lastUsedAt: null,
+    };
+  });
+  res.json({
+    enabled: true, backupCodes,
+    note: 'Backup codes are shown once. Each can sign in a single time; store them offline.',
+  });
+});
+
+router.post('/auth/mfa/verify', loginLimiter, (req, res) => {
+  const { mfaToken, code } = req.body || {};
+  if (!mfaToken) return res.status(400).json({ error: 'mfaToken and code required.' });
+  let payload;
+  try {
+    payload = jwt.verify(String(mfaToken), JWT_SECRET, { algorithms: ['HS256'] });
+  } catch {
+    return res.status(401).json({ error: 'Two-factor challenge expired. Sign in again.', code: 'MFA_TOKEN_INVALID' });
+  }
+  if (payload.scope !== 'mfa') return res.status(401).json({ error: 'Invalid two-factor challenge.', code: 'MFA_TOKEN_INVALID' });
+
+  const db = readDB();
+  const user = db.users.find((u) => u.id === payload.id);
+  if (!user || user.active === false || !user.mfa?.enabled) {
+    return res.status(401).json({ error: 'Two-factor challenge is no longer valid.', code: 'MFA_TOKEN_INVALID' });
+  }
+  req.auditTenantId = user.tenantId || null;
+  if ((payload.tv || 0) !== (user.tokenVersion || 0)) {
+    return res.status(401).json({ error: 'Two-factor challenge is no longer valid.', code: 'MFA_TOKEN_INVALID' });
+  }
+
+  let secret;
+  try { secret = decryptSecret(user.mfa.secretEnc); } catch { return res.status(400).json({ error: 'Two-factor configuration is unreadable. Contact an administrator.', code: 'MFA_MISCONFIGURED' }); }
+
+  const candidate = String(code ?? '');
+  let ok = mfa.verifyTotp(secret, candidate);
+  let usedBackupCode = false;
+  if (!ok && candidate.trim()) {
+    const hash = mfa.hashBackupCode(candidate);
+    if ((user.mfa.backupCodeHashes || []).includes(hash)) {
+      usedBackupCode = updateDB((d) => {
+        const u = d.users.find((x) => x.id === user.id);
+        const before = (u.mfa?.backupCodeHashes || []).length;
+        u.mfa.backupCodeHashes = (u.mfa?.backupCodeHashes || []).filter((h) => h !== hash);
+        u.mfa.lastUsedAt = new Date().toISOString();
+        return before !== u.mfa.backupCodeHashes.length;
+      });
+      ok = usedBackupCode;
+    }
+  }
+  if (!ok) return res.status(401).json({ error: 'Invalid authentication code.', code: 'INVALID_CODE' });
+  if (!usedBackupCode) {
+    updateDB((d) => { const u = d.users.find((x) => x.id === user.id); if (u?.mfa) u.mfa.lastUsedAt = new Date().toISOString(); });
+  }
+  issueSession(req, res, user, { mfaVerified: true, usedBackupCode });
+});
+
+router.post('/auth/mfa/disable', authRequired, (req, res) => {
+  const db = readDB();
+  const user = db.users.find((u) => u.id === req.user.id);
+  if (!user) return res.status(404).json({ error: 'User not found.' });
+  if (!user.mfa?.enabled) return res.status(409).json({ error: 'Two-factor authentication is not enabled.', code: 'MFA_NOT_ENABLED' });
+  if (!req.body?.password || !bcrypt.compareSync(String(req.body.password), user.password)) {
+    return res.status(403).json({ error: 'Password is incorrect.', code: 'INVALID_PASSWORD' });
+  }
+  let secret;
+  try { secret = decryptSecret(user.mfa.secretEnc); } catch { return res.status(400).json({ error: 'Two-factor configuration is unreadable.', code: 'MFA_MISCONFIGURED' }); }
+  let ok = mfa.verifyTotp(secret, req.body?.code);
+  if (!ok && req.body?.code) ok = (user.mfa.backupCodeHashes || []).includes(mfa.hashBackupCode(req.body.code));
+  if (!ok) return res.status(400).json({ error: 'Invalid authentication code.', code: 'INVALID_CODE' });
+  updateDB((d) => { const u = d.users.find((x) => x.id === req.user.id); delete u.mfa; });
+  res.json({ enabled: false });
 });
 
 router.get('/auth/me', authRequired, (req, res) => {
@@ -135,6 +266,8 @@ router.get('/auth/me', authRequired, (req, res) => {
       id: user.id, name: user.name, email: user.email, role: user.role, avatar: user.avatar,
       customerId: user.customerId || null, tenantId: user.tenantId || null, branchId: user.branchId || null,
       permissions: permissionsFor(user),
+      mfaEnabled: Boolean(user.mfa?.enabled),
+      mfaBackupCodesRemaining: user.mfa?.enabled ? (user.mfa.backupCodeHashes || []).length : 0,
       tenant: (db.tenants || []).find((t) => t.id === user.tenantId) || null,
       branch: (db.branches || []).find((b) => b.id === user.branchId) || null,
     },

@@ -4,9 +4,10 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 
 const login = vi.fn();
+const verifyMfa = vi.fn();
 const navigate = vi.fn();
 
-vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ login, user: null, loading: false }) }));
+vi.mock('../context/AuthContext', () => ({ useAuth: () => ({ login, verifyMfa, user: null, loading: false }) }));
 vi.mock('react-router-dom', async () => {
   const actual = await vi.importActual('react-router-dom');
   return { ...actual, useNavigate: () => navigate };
@@ -17,7 +18,7 @@ import Login from './Login';
 const renderLogin = () => render(<MemoryRouter><Login /></MemoryRouter>);
 
 describe('Login page', () => {
-  beforeEach(() => { login.mockReset(); navigate.mockReset(); });
+  beforeEach(() => { login.mockReset(); verifyMfa.mockReset(); navigate.mockReset(); });
 
   it('shows every demo role shortcut', () => {
     renderLogin();
@@ -46,6 +47,20 @@ describe('Login page', () => {
     renderLogin();
     fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
     await waitFor(() => expect(navigate).toHaveBeenCalledWith('/portal'));
+  });
+
+  it('asks for the second factor before signing in', async () => {
+    login.mockResolvedValue({ mfaRequired: true, mfaToken: 'challenge-1' });
+    renderLogin();
+    fireEvent.click(screen.getByRole('button', { name: /sign in/i }));
+    expect(await screen.findByLabelText('Authentication code')).toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+
+    verifyMfa.mockResolvedValue({ role: 'admin' });
+    fireEvent.change(screen.getByLabelText('Authentication code'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /^verify$/i }));
+    await waitFor(() => expect(verifyMfa).toHaveBeenCalledWith('challenge-1', '123456'));
+    expect(navigate).toHaveBeenCalledWith('/');
   });
 
   it('surfaces authentication errors', async () => {

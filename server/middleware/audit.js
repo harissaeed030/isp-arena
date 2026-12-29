@@ -4,6 +4,10 @@ const SKIP_PREFIXES = ['/api/audit'];
 const LABELS = [
   [/^POST \/api\/auth\/login$/, 'Signed in'],
   [/^POST \/api\/auth\/change-password$/, 'Changed password'],
+  [/^POST \/api\/auth\/mfa\/setup$/, 'Started MFA enrollment'],
+  [/^POST \/api\/auth\/mfa\/enable$/, 'Enabled MFA'],
+  [/^POST \/api\/auth\/mfa\/verify$/, 'Verified MFA code'],
+  [/^POST \/api\/auth\/mfa\/disable$/, 'Disabled MFA'],
   [/^PUT \/api\/auth\/profile$/, 'Updated profile'],
   [/^POST \/api\/customers$/, 'Created customer'],
   [/^PUT \/api\/customers\/[^/]+$/, 'Updated customer'],
@@ -73,6 +77,7 @@ function auditLog(req, res, next) {
           path: req.path,
           status: res.statusCode,
           ip: req.ip,
+          detail: res.locals?.auditDetail || undefined,
         });
         if (db.auditLog.length > 1000) db.auditLog.length = 1000;
       });

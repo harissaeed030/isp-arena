@@ -1,0 +1,61 @@
+import React from 'react';
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, fireEvent } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+
+const get = vi.fn();
+const post = vi.fn();
+vi.mock('../lib/api', () => ({
+  api: { get: (...a) => get(...a), post: (...a) => post(...a), del: vi.fn() },
+  fmtDateTime: (d) => `DT ${d}`,
+}));
+vi.mock('../context/AuthContext', () => ({
+  useAuth: () => ({ user: { id: 'usr_admin', role: 'admin', name: 'Admin', permissions: ['*'] } }),
+}));
+
+import Security from './Security';
+
+const STATUS = {
+  jwtSecretConfigured: true, productionMode: false, activeUsers: 4, usersWithWeakFlag: 0,
+  auditEntries: 12, backups: 2, sqlite: true, loginRateLimit: '8 / 10 min', apiRateLimit: '600 / min',
+};
+
+beforeEach(() => {
+  get.mockReset(); post.mockReset();
+  get.mockImplementation((p) => {
+    if (p === '/security/status') return Promise.resolve(STATUS);
+    if (p === '/security/sessions') return Promise.resolve([]);
+    if (p === '/backups') return Promise.resolve([]);
+    if (p === '/backups/integrity') return Promise.resolve({ ok: true });
+    if (p === '/auth/me') return Promise.resolve({ user: { mfaEnabled: false } });
+    return Promise.resolve({});
+  });
+  post.mockImplementation((p) => {
+    if (p === '/auth/mfa/setup') return Promise.resolve({ secret: 'JBSWY3DPEHPK3PXP', otpauthUrl: 'otpauth://totp/x?secret=JBSWY3DPEHPK3PXP' });
+    if (p === '/auth/mfa/enable') return Promise.resolve({ enabled: true, backupCodes: ['AAAA-BBBB', 'CCCC-DDDD'] });
+    return Promise.resolve({});
+  });
+});
+
+describe('Security page two-factor enrollment', () => {
+  it('shows the MFA card and reveals a secret on setup', async () => {
+    render(<MemoryRouter><Security /></MemoryRouter>);
+    expect(await screen.findByText('Two-factor authentication')).toBeInTheDocument();
+    expect(screen.getByText('not enabled')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /enable two-factor/i }));
+    expect(await screen.findByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith('/auth/mfa/setup', {});
+  });
+
+  it('confirms with a code and shows backup codes once', async () => {
+    render(<MemoryRouter><Security /></MemoryRouter>);
+    await screen.findByText('Two-factor authentication');
+    fireEvent.click(screen.getByRole('button', { name: /enable two-factor/i }));
+    await screen.findByText('JBSWY3DPEHPK3PXP');
+    fireEvent.change(screen.getByLabelText('Confirmation code'), { target: { value: '123456' } });
+    fireEvent.click(screen.getByRole('button', { name: /^confirm$/i }));
+    expect(await screen.findByText('AAAA-BBBB')).toBeInTheDocument();
+    expect(post).toHaveBeenCalledWith('/auth/mfa/enable', { code: '123456' });
+    expect(screen.getByText(/Store the backup codes offline/)).toBeInTheDocument();
+  });
+});

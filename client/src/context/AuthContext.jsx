@@ -27,6 +27,16 @@ export function AuthProvider({ children }) {
     // body is not persisted by the browser client.
     const data = await api.post('/auth/login', { email, password });
     setToken(null);
+    if (data.mfaRequired) {
+      // Password verified, second factor still required: nothing is signed in yet.
+      return { mfaRequired: true, mfaToken: data.mfaToken };
+    }
+    setUser(data.user);
+    return data.user;
+  };
+
+  const verifyMfa = async (mfaToken, code) => {
+    const data = await api.post('/auth/mfa/verify', { mfaToken, code });
     setUser(data.user);
     return data.user;
   };
@@ -38,7 +48,7 @@ export function AuthProvider({ children }) {
   };
 
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refresh: loadMe }}>
+    <AuthContext.Provider value={{ user, loading, login, verifyMfa, logout, refresh: loadMe }}>
       {children}
     </AuthContext.Provider>
   );

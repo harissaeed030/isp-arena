@@ -155,6 +155,23 @@ curl -s -X POST localhost:4000/api/radius/users \
 curl -s -X POST localhost:4000/api/backups -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' -d '{}'
 ```
 
+## Two-factor authentication (TOTP)
+
+Opt-in per user, RFC 6238 (SHA-1, 6 digits, 30 s, ±1 step). Once enabled, a password alone
+never yields a session.
+
+| Step | Endpoint | Notes |
+|---|---|---|
+| Enroll | `POST /auth/mfa/setup` | Returns `secret` + `otpauthUrl` once; stores only `AES-256-GCM` ciphertext |
+| Confirm | `POST /auth/mfa/enable` | Requires a current code; returns 10 single-use backup codes **once** |
+| Sign in | `POST /auth/login` | For an MFA user returns `{ mfaRequired: true, mfaToken }` — **no token, no cookies** |
+| Exchange | `POST /auth/mfa/verify` | `{ mfaToken, code }`; TOTP or backup code; issues the normal session. Challenge is `HS256`, 5 min, `scope: "mfa"`, bound to `tokenVersion` |
+| Disable | `POST /auth/mfa/disable` | Requires password + TOTP/backup code |
+
+`GET /auth/me` exposes `mfaEnabled` and `mfaBackupCodesRemaining`; secrets and hashes are never
+returned. Backup codes are stored as SHA-256 hashes and consumed on use. MFA state lives on the
+user record; no schema bump was required. Login/verify attempts are rate-limited per IP.
+
 ## OpenAPI document
 
 `GET /api/openapi.json` (admin/manager) returns an OpenAPI 3.1 document **generated from the
