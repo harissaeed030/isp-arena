@@ -1,0 +1,77 @@
+# V5 — Planet-scale AI telecom super platform (roadmap)
+
+The V5 brief describes 25 subsystems across ten stages. This repository now contains a
+**tested foundation for three of them** plus the schema room to grow. Everything else is
+listed below with an honest status; nothing in this document claims a subsystem exists
+because a mockup or placeholder route exists.
+
+Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests + docs),
+**PARTIAL**, **BLOCKED** (hardware, credentials, or an external dependency is required),
+**NOT IMPLEMENTED** (V5 scope, no code yet).
+
+## Stage 1 — Governed intelligence
+
+| Subsystem | Status | Notes |
+|---|---|---|
+| Agent registry + read-only tool allowlist | IMPLEMENTED | `GET /ai/agents`, `GET /ai/tools`; 4 agents, 8 tools, all tenant-scoped and read-only |
+| Agent execution + audit | IMPLEMENTED | `POST /ai/agents/:id/run`, `GET /ai/runs`; prompt hash + length only, per-run audit row |
+| Kill switch + budget | IMPLEMENTED | `POST /ai/kill-switch`, `settings.ai.maxRunsPerDay`, `AI_DISABLED`/`AI_BUDGET_EXCEEDED` |
+| Approval-gated actions | PARTIAL | Agents emit `proposedActions[]` flagged `requiresApproval`, but no approval executor exists yet; nothing executes |
+| Prompt-injection defence | IMPLEMENTED | Refuses instruction-override patterns with `400 PROMPT_INJECTION`; no model calls leave the tenant |
+| Agent evaluation harness | NOT IMPLEMENTED | Needs labelled fixtures + scoring; deliberately out of this pass |
+| Multi-model routing / provider abstraction | NOT IMPLEMENTED | No model provider is called today (deterministic tool summariser) |
+| Unrestricted autonomous execution | **REFUSED BY DESIGN** | Contradicts the safety baseline; V5 will not ship unrestricted agents |
+
+## Stage 2 — Digital twin
+
+| Subsystem | Status | Notes |
+|---|---|---|
+| Topology graph (`/twin/state`) | IMPLEMENTED | OLT → ONU → customer edges from real tables, explicit coverage flags |
+| Failure simulation (`/twin/simulate`) | IMPLEMENTED | `olt_failure` (impacted ONUs/customers, revenue at risk), `node_failure` returns `mapped:false` |
+| Recovery modelling | NOT IMPLEMENTED | `recovery` is returned as `null`; no ETA model exists |
+| Live telemetry ingestion | BLOCKED | Requires OLT/ONT polling; no hardware integration is faked |
+| Fibre/GIS geometry | NOT IMPLEMENTED | No coordinates or fibre runs in the schema |
+| What-if planner UI | NOT IMPLEMENTED | Needs a canvas; the API contract is ready |
+
+## Stage 3 — Platform & reliability
+
+| Subsystem | Status | Notes |
+|---|---|---|
+| Platform status | IMPLEMENTED | `GET /platform/status`: version, schema, data backend, AI config, security posture, integration readiness |
+| Deep health | IMPLEMENTED | `GET /platform/health/deep`: DB read, SQLite `PRAGMA quick_check`, backup dir, rate-limit store; `503` on failure |
+| Event streaming / time series / warehouse | NOT IMPLEMENTED | `events`/`workflows` collections are reserved (schema v5) but no producer/consumer runs |
+| Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
+| Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
+| OpenAPI / SDK / contract tests | NOT IMPLEMENTED | API is documented in `docs/API.md` only |
+| Zero-trust / MFA / device trust | NOT IMPLEMENTED | Session hardening and CSRF exist; MFA does not |
+| SaaS entitlement metering | NOT IMPLEMENTED | No billing-of-tenants layer |
+
+## Stages 4–10
+
+Workflow fabric runtime, mobile apps, AI voice/contact-centre, predictive capacity, self-healing
+network automation, ecosystem integrations and commercialisation are **NOT IMPLEMENTED**. They
+each require a separate design + PR and, for anything touching network devices, an explicit
+hardware/credential decision from the operator.
+
+## Rules this foundation follows
+
+1. **No fake hardware.** No OLT/RADIUS/MikroTik call is simulated and reported as real.
+2. **No fabricated telemetry.** Simulations are labelled deterministic and read-only; missing
+   dependency data is reported as `mapped:false`, never invented.
+3. **No autonomous mutation.** Agents cannot write billing, permissions, customer data or
+   network configuration; proposed actions are approval-flagged and unexecuted.
+4. **Tenant isolation everywhere.** Every tool reads through the same tenant-scoped store as
+   the REST API; the 9-test suite plus the existing IDOR suites enforce it.
+5. **Reversible schema.** JSON schema v5 adds `aiRuns`, `workflows`, `events` and
+   `settings.ai`; `migrateJSON` upgrades v4 data in place and fresh seeds are already
+   normalised.
+
+## Next safe increments (in dependency order)
+
+1. Approval queue + executor with dual control and full audit (stage 1 "PARTIAL").
+2. Event log producer for `events` with retention, then a read API (foundation for stages 3/4).
+3. Live twin telemetry as a **read-only adapter** once OLT credentials exist (currently BLOCKED).
+4. OpenAPI generation from the existing routers, then contract tests.
+5. MFA + device trust before any marketplace/plugin work.
+
+Each increment ships as its own branch and PR with tests, docs and an honest status update here.

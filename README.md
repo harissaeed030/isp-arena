@@ -158,7 +158,7 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (**186 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**42 tests**).
+Uses Node's built-in test runner (**195 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**42 tests**).
 
 Enterprise coverage: super-admin permissions, **tenant isolation**, permission gating on
 integrations/backups/security, password-reset lifecycle (single use + session revocation),
@@ -296,6 +296,7 @@ node server/cli.js preflight   # production readiness (secrets, build, demo pass
 | [Troubleshooting](docs/TROUBLESHOOTING.md) | symptom → cause → fix |
 | [Authentication](docs/AUTHENTICATION.md) | cookie sessions, CSRF, revocation, reset flow |
 | [Enterprise expansion](docs/ENTERPRISE.md) | feature status across KYC, billing, SLA, AI, HR, OLT |
+| [V5 roadmap](docs/V5_ROADMAP.md) | planet-scale AI platform: what ships today, what is blocked, what is next |
 | [Readiness Report](docs/READINESS.md) | PASS/BLOCKED status of every module, CI evidence, known limitations |
 
 ## ⚠️ Integration status

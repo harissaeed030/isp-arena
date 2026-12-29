@@ -322,6 +322,7 @@ function buildSeed() {
     maintenanceMode: false,
     automation: { enabled: false, graceDays: 3, disableRadius: true, disableMikrotik: false, notifyCustomer: true },
     billing: { taxPercent: 0, lateFeePercent: 0, lateFeeFlat: 0, lateFeeGraceDays: 5 },
+    ai: { enabled: true, killSwitch: false, maxRunsPerDay: 200, requireApprovalForActions: true },
     integrations: {
       mikrotik: { host: null, port: 8728, user: null, pass: null, useTLS: false },
       radius: { enabled: false, dbHost: null, dbPort: 3306, dbName: 'radius', dbUser: null, dbPass: null },
@@ -353,8 +354,8 @@ function buildSeed() {
   return {
     tenants, branches, users, plans, customers, subscriptions, invoices, payments, tickets,
     nodes, jobs, notifications, usage, settings, expenses, leads, inventory, auditLog,
-    suspensionLog: [], reminders: [], passwordResets: [], sessions: [], schemaVersion: 4,
-    olts: [], onus: [], attendance: [], leaves: [],
+    suspensionLog: [], reminders: [], passwordResets: [], sessions: [], schemaVersion: 5,
+    olts: [], onus: [], attendance: [], leaves: [], aiRuns: [], workflows: [], events: [],
   };
 }
 

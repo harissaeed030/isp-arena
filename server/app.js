@@ -6,6 +6,7 @@ const fs = require('fs');
 const routes = require('./routes');
 const enterpriseRoutes = require('./routes-enterprise');
 const expansionRoutes = require('./routes-expansion');
+const v5Routes = require('./routes-v5');
 const { securityHeaders, apiLimiter } = require('./middleware/security');
 const { csrfProtection } = require('./middleware/auth');
 const { auditLog } = require('./middleware/audit');
@@ -66,6 +67,7 @@ function createApp({ bootstrapDb = true } = {}) {
   app.use('/api', routes);
   app.use('/api', enterpriseRoutes);
   app.use('/api', expansionRoutes);
+  app.use('/api', v5Routes);
   app.use('/api', (req, res) => res.status(404).json({ error: `No API route for ${req.method} ${req.originalUrl}` }));
 
   // CLIENT_DIST lets tests and alternative layouts serve a different build directory.

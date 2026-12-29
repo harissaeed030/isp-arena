@@ -12,7 +12,7 @@ const REQUIRED_COLLECTIONS = [
   'users', 'plans', 'customers', 'subscriptions', 'invoices', 'payments', 'tickets',
   'nodes', 'jobs', 'notifications', 'usage', 'settings', 'expenses', 'leads',
   'inventory', 'auditLog', 'reminders', 'suspensionLog', 'passwordResets', 'sessions',
-  'olts', 'onus', 'attendance', 'leaves',
+  'olts', 'onus', 'attendance', 'leaves', 'aiRuns', 'workflows', 'events',
 ];
 
 function ensureDir() {
