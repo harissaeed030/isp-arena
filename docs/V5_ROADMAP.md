@@ -45,7 +45,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Event streaming / time series / warehouse | NOT IMPLEMENTED | No broker, consumer groups or columnar store; the log is polled, not streamed. `workflows` remains reserved |
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
-| OpenAPI / SDK / contract tests | NOT IMPLEMENTED | API is documented in `docs/API.md` only |
+| OpenAPI document + contract tests | IMPLEMENTED | `GET /api/openapi.json`, `npm run openapi`; generated from the live router stack (177 operations), auth derived from middleware, contract tests prove no drift, labelled `x-schema-completeness: routes-only` |
+| Request/response schemas + SDKs | NOT IMPLEMENTED | The document currently describes paths, methods, tags, summaries and auth only; no body schemas, no generated clients |
 | MFA (TOTP) + backup codes | IMPLEMENTED | `/auth/mfa/setup|enable|verify|disable`; password alone yields no session; encrypted secrets, hashed single-use backup codes, challenge tokens bound to `tokenVersion`; Login + Security UI |
 | MFA enforcement policy | IMPLEMENTED | `GET/PUT /security/mfa-policy`; required roles are restricted to enrollment + read-only security views until enrolled, self-disable refused, `super_admin` break-glass, audited |
 | Zero-trust / device trust | PARTIAL | MFA (optional and enforceable) plus session revocation exist; no device posture/attestation, per-device trust or conditional access |
