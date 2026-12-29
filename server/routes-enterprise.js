@@ -505,6 +505,53 @@ function mfaPolicyView(db) {
   };
 }
 
+router.get('/security/users/mfa', ...need('security.view'), (req, res) => {
+  const db = readDB();
+  const requiredRoles = db.settings?.security?.requireMfaForRoles || [];
+  const staff = (db.users || [])
+    .filter((u) => u.active !== false)
+    .map((u) => ({
+      id: u.id, name: u.name, email: u.email, role: u.role,
+      mfaEnabled: Boolean(u.mfa?.enabled),
+      backupCodesRemaining: u.mfa?.enabled ? (u.mfa.backupCodeHashes || []).length : 0,
+      enrolledAt: u.mfa?.enrolledAt || null, lastUsedAt: u.mfa?.lastUsedAt || null,
+      requiredByPolicy: requiredRoles.includes(u.role),
+    }));
+  res.json({ total: staff.length, users: staff });
+});
+
+// Lost-device recovery. Deliberately not self-service: an account with a lost second
+// factor must be reset by a *different* admin, which keeps the requirement meaningful.
+router.post('/security/users/:id/mfa-reset', authRequired, requireRole('admin'), (req, res) => {
+  const dbBefore = readDB();
+  const target = (dbBefore.users || []).find((u) => u.id === req.params.id);
+  if (!target) return res.status(404).json({ error: 'User not found.' });
+  if (target.id === req.user.id) {
+    return res.status(403).json({ error: 'You cannot reset your own two-factor. Ask another administrator.', code: 'MFA_SELF_RESET_FORBIDDEN' });
+  }
+  if (!target.mfa?.enabled && !target.mfa?.pendingSecretEnc) {
+    return res.status(409).json({ error: 'This user has no two-factor configuration to reset.', code: 'MFA_NOT_ENROLLED' });
+  }
+  const result = updateDB((db) => {
+    const user = (db.users || []).find((u) => u.id === target.id);
+    if (!user) return null;
+    const hadCodes = (user.mfa?.backupCodeHashes || []).length;
+    delete user.mfa;
+    // Revoke existing sessions so a stolen token cannot outlive the reset.
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    db.auditLog = db.auditLog || [];
+    db.auditLog.unshift({
+      id: uid('aud'), at: new Date().toISOString(), userId: req.user.id, userName: req.user.name, role: req.user.role,
+      tenantId: req.user.tenantId || null, action: 'Reset MFA for user',
+      detail: `${user.email} (${hadCodes} backup code(s) invalidated, sessions revoked)`,
+      status: 200, ip: req.ip,
+    });
+    return { userId: user.id, email: user.email, mfaEnabled: false, sessionsRevoked: true };
+  });
+  if (!result) return res.status(404).json({ error: 'User not found.' });
+  res.json(result);
+});
+
 router.get('/security/mfa-policy', ...need('security.view'), (req, res) => {
   res.json(mfaPolicyView(readDB()));
 });
