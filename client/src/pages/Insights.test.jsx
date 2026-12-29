@@ -48,6 +48,9 @@ beforeEach(() => {
     if (p.startsWith('/workflows/rules')) {
       return Promise.resolve({ total: 1, rules: [{ id: 'wfr_1', name: 'Burst of writes', eventType: 'api.write', count: 2, windowMinutes: 10, proposalAction: 'open_review_ticket', enabled: true }] });
     }
+    if (p === '/workflows/scheduler') {
+      return Promise.resolve({ enabled: true, intervalMinutes: 15, state: { nextDueAt: '2026-12-29T00:15:00.000Z', dueInSeconds: 240, lastSuccessAt: '2026-12-29T00:00:00.000Z', lastError: null, consecutiveFailures: 0 }, deadLetterCount: 0, runs: [] });
+    }
     if (p.startsWith('/events')) {
       return Promise.resolve({ total: 1, counts: { api: 1 }, retention: { enabled: true, retentionDays: 30, maxRows: 5000 }, events: [
         { id: 'evt_1', at: '2026-12-28T10:00:00.000Z', type: 'api.write', action: 'Created customer', method: 'POST', path: '/customers', actorName: 'System Administrator' },
@@ -58,6 +61,7 @@ beforeEach(() => {
   post.mockImplementation((p) => {
     if (p.startsWith('/ai/proposals/')) return Promise.resolve({ executed: true, proposal: { ...QUEUE.proposals[0], status: 'executed' } });
     if (p === '/workflows/run') return Promise.resolve({ dryRun: true, rulesEvaluated: 2, outcomes: [{ matched: true }, { matched: false }], proposalsCreated: [] });
+    if (p === '/workflows/scheduler/tick') return Promise.resolve({ status: 'ran', rulesEvaluated: 2, proposalsCreated: 1, outcomes: [] });
     return Promise.resolve({ answer: 'Billed 100000, collected 80000.', readOnly: true, topic: 'revenue', disclaimer: 'read-only' });
   });
 });
@@ -105,6 +109,22 @@ describe('AI Insights page', () => {
     fireEvent.click(screen.getByRole('button', { name: /dry run/i }));
     await waitFor(() => expect(post).toHaveBeenCalledWith('/workflows/run', { dryRun: true }));
     expect(await screen.findByText(/1 of 2 rule\(s\) matched in a dry run/)).toBeInTheDocument();
+  });
+
+  it('shows scheduler health and lets an admin force a tick', async () => {
+    render(<MemoryRouter><Insights /></MemoryRouter>);
+    expect(await screen.findByText(/Scheduler on · every 15m/)).toBeInTheDocument();
+    expect(screen.getByText(/next in 240s/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /tick now/i }));
+    await waitFor(() => expect(post).toHaveBeenCalledWith('/workflows/scheduler/tick', {}));
+    expect(await screen.findByText(/Tick ran: 2 rule\(s\) evaluated, 1 new proposal/)).toBeInTheDocument();
+  });
+
+  it('hides the tick control from managers', async () => {
+    authState.role = 'manager';
+    render(<MemoryRouter><Insights /></MemoryRouter>);
+    expect(await screen.findByText(/Scheduler on · every 15m/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /tick now/i })).not.toBeInTheDocument();
   });
 
   it('does not offer approval controls to managers', async () => {

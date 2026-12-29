@@ -43,6 +43,20 @@ if (process.env.NODE_ENV !== 'test' && intervalMinutes > 0) {
 }
 
 /**
+ * Workflow scheduler: evaluates tenant workflow rules on a durable timer with
+ * backoff and a cross-process lease. Opt out with WORKFLOW_SCHEDULER_INTERVAL_MINUTES=0.
+ * It can only create approval-gated proposals — never an executed action.
+ */
+const wfStartDelaySeconds = Number(process.env.WORKFLOW_SCHEDULER_START_DELAY_SECONDS ?? 30);
+const wfIntervalEnv = Number(process.env.WORKFLOW_SCHEDULER_INTERVAL_MINUTES ?? 15);
+let workflowScheduler = null;
+if (process.env.NODE_ENV !== 'test' && wfIntervalEnv > 0) {
+  const { start } = require('./services/workflow-scheduler');
+  workflowScheduler = start({ logger: console, initialDelayMs: Math.max(1, wfStartDelaySeconds) * 1000 });
+  console.log(`Workflow scheduler armed — first tick in ${wfStartDelaySeconds}s, interval ${wfIntervalEnv} min unless settings.workflowScheduler overrides it (WORKFLOW_SCHEDULER_INTERVAL_MINUTES=0 disables)`);
+}
+
+/**
  * Graceful shutdown: stop accepting connections, let in-flight requests finish,
  * then exit. A second signal or a 10s deadline forces termination so deploys and
  * restarts never hang.
@@ -52,6 +66,7 @@ function shutdown(signal) {
   if (shuttingDown) process.exit(1);
   shuttingDown = true;
   if (timer) clearInterval(timer);
+  workflowScheduler?.stop();
   console.log(`${signal} received — shutting down gracefully…`);
   const force = setTimeout(() => {
     console.error('Shutdown deadline reached, exiting forcefully.');

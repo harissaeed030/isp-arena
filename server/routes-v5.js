@@ -14,6 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const express = require('express');
 const { readDB, updateDB, uid } = require('./db');
+const scheduler = require('./services/workflow-scheduler');
 const { authRequired, requireRole } = require('./middleware/auth');
 const { getStore } = require('./middleware/rate-store');
 const backup = require('./backup');
@@ -802,6 +803,88 @@ router.get('/workflows/runs', authRequired, requireRole('admin', 'manager'), (re
   res.json({ total: rows.length, runs: rows.slice(0, 50) });
 });
 
+// ---------------------------------------------------- workflow scheduler (ops)
+// The scheduler runs the same rules engine on a timer; these endpoints expose
+// its configuration, its health and a manual "tick now" for operators.
+router.get('/workflows/scheduler', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const cfg = scheduler.schedulerConfig(db);
+  const state = scheduler.schedulerState(db);
+  const dueInSeconds = state.nextDueAt ? Math.round((Date.parse(state.nextDueAt) - Date.now()) / 1000) : null;
+  const runs = scoped(db.workflowRuns || [], req).filter((r) => r.trigger === 'scheduler');
+  const canSeeDeadLetters = ['admin', 'super_admin'].includes(req.user.role);
+  res.json({
+    enabled: cfg.enabled,
+    intervalMinutes: cfg.intervalMinutes,
+    maxAttempts: cfg.maxAttempts,
+    baseBackoffMs: cfg.baseBackoffMs,
+    maxBackoffMs: cfg.maxBackoffMs,
+    pauseAfterDeadLetterMs: cfg.pauseAfterDeadLetterMs,
+    state: {
+      lastTickAt: state.lastTickAt, lastSuccessAt: state.lastSuccessAt, lastSkipped: state.lastSkipped,
+      lastError: state.lastError, consecutiveFailures: state.consecutiveFailures, attempts: state.attempts,
+      nextDueAt: state.nextDueAt, dueInSeconds,
+      lease: state.lease ? { owner: state.lease.owner, expiresAt: state.lease.expiresAt } : null,
+    },
+    deadLetters: canSeeDeadLetters ? (state.deadLetters || []).slice(0, 20) : [],
+    deadLetterCount: (state.deadLetters || []).length,
+    runs: runs.slice(0, 20),
+    note: 'Ticks only create approval-gated proposals; the scheduler never executes an action.',
+  });
+});
+
+router.put('/workflows/scheduler', authRequired, requireRole('admin'), (req, res) => {
+  const b = req.body || {};
+  const patch = {};
+  if (b.enabled !== undefined) patch.enabled = b.enabled !== false;
+  const intIn = (value, min, max) => Number.isInteger(Number(value)) && Number(value) >= min && Number(value) <= max;
+  if (b.intervalMinutes !== undefined) {
+    if (!intIn(b.intervalMinutes, 1, 1440)) return res.status(400).json({ error: 'intervalMinutes must be an integer between 1 and 1440.' });
+    patch.intervalMinutes = Number(b.intervalMinutes);
+  }
+  if (b.maxAttempts !== undefined) {
+    if (!intIn(b.maxAttempts, 1, 10)) return res.status(400).json({ error: 'maxAttempts must be an integer between 1 and 10.' });
+    patch.maxAttempts = Number(b.maxAttempts);
+  }
+  if (b.baseBackoffMs !== undefined) {
+    if (!intIn(b.baseBackoffMs, 100, 600_000)) return res.status(400).json({ error: 'baseBackoffMs must be an integer between 100 and 600000.' });
+    patch.baseBackoffMs = Number(b.baseBackoffMs);
+  }
+  if (b.maxBackoffMs !== undefined) {
+    if (!intIn(b.maxBackoffMs, 1_000, 3_600_000)) return res.status(400).json({ error: 'maxBackoffMs must be an integer between 1000 and 3600000.' });
+    patch.maxBackoffMs = Number(b.maxBackoffMs);
+  }
+  if (!Object.keys(patch).length) return res.status(400).json({ error: 'No supported fields supplied.' });
+  if (patch.baseBackoffMs !== undefined && patch.maxBackoffMs !== undefined && patch.maxBackoffMs < patch.baseBackoffMs) {
+    return res.status(400).json({ error: 'maxBackoffMs must be greater than or equal to baseBackoffMs.' });
+  }
+
+  const config = updateDB((db) => {
+    db.settings = db.settings || {};
+    db.settings.workflowScheduler = { ...(db.settings.workflowScheduler || {}), ...patch };
+    const state = scheduler.schedulerState(db);
+    db.workflowScheduler = {
+      ...state,
+      // Re-enabling should not wait for the old due time.
+      nextDueAt: patch.enabled === true ? new Date().toISOString() : state.nextDueAt,
+    };
+    return scheduler.schedulerConfig(db);
+  });
+  res.json({ ...config, note: 'Applied without a restart; the running scheduler re-reads settings on every tick.' });
+});
+
+router.post('/workflows/scheduler/tick', authRequired, requireRole('admin'), async (req, res) => {
+  try {
+    const result = await scheduler.runCycle({
+      force: true,
+      actor: `manual:${req.user.email || req.user.id}`,
+    });
+    res.json({ ...result, note: 'Manual tick. Proposals still require human approval.' });
+  } catch (err) {
+    res.status(500).json({ error: 'Scheduler tick failed.', detail: String(err.message || err).slice(0, 200) });
+  }
+});
+
 // ------------------------------------------------------- platform observability
 function platformStatus(req) {
   const db = readDB();
@@ -894,4 +977,10 @@ router.get('/platform/health/deep', authRequired, requireRole('admin', 'manager'
   res.status(ok ? 200 : 503).json({ ok, at: new Date().toISOString(), checks });
 });
 
+// The workflow scheduler (server/services/workflow-scheduler.js) evaluates the
+// same engine on a timer. Exporting it keeps one implementation of the rules
+// semantics instead of a second copy that could drift.
 module.exports = router;
+module.exports.evaluateRules = evaluateRules;
+module.exports.wfConfig = wfConfig;
+

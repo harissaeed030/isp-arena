@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity, GitBranch } from 'lucide-react';
+import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity, GitBranch, Timer } from 'lucide-react';
 import { api, money, num, fmtDateTime } from '../lib/api';
 import { Badge, Card, SectionTitle, Spinner, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -21,6 +21,8 @@ export default function Insights() {
   const [queue, setQueue] = useState(null);
   const [events, setEvents] = useState([]);
   const [workflows, setWorkflows] = useState(null);
+  const [scheduler, setScheduler] = useState(null);
+  const [ticking, setTicking] = useState(false);
   const [wfMessage, setWfMessage] = useState('');
   const [decision, setDecision] = useState('');
 
@@ -32,6 +34,7 @@ export default function Insights() {
     loadQueue();
     api.get('/events?limit=8').then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
     api.get('/workflows/rules').then(setWorkflows).catch(() => setWorkflows({ rules: [] }));
+    api.get('/workflows/scheduler').then(setScheduler).catch(() => setScheduler(null));
   }, []);
 
   const dryRun = async () => {
@@ -42,6 +45,22 @@ export default function Insights() {
       setWfMessage(`${matched} of ${out.rulesEvaluated} rule(s) matched in a dry run — nothing was created.`);
     } catch (e) {
       setWfMessage(e.message);
+    }
+  };
+
+  const tickNow = async () => {
+    setTicking(true);
+    setWfMessage('');
+    try {
+      const out = await api.post('/workflows/scheduler/tick', {});
+      setWfMessage(out.status === 'ran'
+        ? `Tick ran: ${out.rulesEvaluated} rule(s) evaluated, ${out.proposalsCreated} new proposal(s).`
+        : `Tick skipped: ${String(out.reason || 'unknown').replace(/_/g, ' ')}.`);
+      api.get('/workflows/scheduler').then(setScheduler).catch(() => {});
+    } catch (e) {
+      setWfMessage(e.message);
+    } finally {
+      setTicking(false);
     }
   };
 
@@ -184,6 +203,22 @@ export default function Insights() {
             ))}
           </ul>
         )}
+        {scheduler ? (
+          <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-slate-50 px-3 py-2 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            <Timer size={14} className="text-brand-600" />
+            <span>
+              Scheduler {scheduler.enabled ? 'on' : 'paused'} · every {scheduler.intervalMinutes}m
+              {scheduler.state?.nextDueAt ? ` · next in ${Math.max(0, scheduler.state.dueInSeconds ?? 0)}s` : ' · not scheduled'}
+              {scheduler.state?.lastSuccessAt ? ` · last tick ${fmtDateTime(scheduler.state.lastSuccessAt)}` : ' · no tick yet'}
+            </span>
+            {scheduler.state?.lastError ? <Badge tone="red">retrying</Badge> : null}
+            {canDecide ? (
+              <button className="btn-ghost btn-sm ml-auto" onClick={tickNow} disabled={ticking}>
+                {ticking ? 'Running…' : 'Tick now'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
         {wfMessage && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{wfMessage}</p>}
         <p className="mt-2 text-[11px] text-slate-500">Rules cannot execute anything; matching creates a proposal that still needs a second admin.</p>
       </Card>
