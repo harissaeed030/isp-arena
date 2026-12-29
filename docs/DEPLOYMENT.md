@@ -133,7 +133,9 @@ sudo systemctl status isp-arena
 
 `deploy/isp-arena.service` hardens the unit (`ProtectSystem=strict`,
 `NoNewPrivileges`, no home access) and only allows writes to `/var/lib/isp-arena`.
-Set `ISP_DATA_DIR=/var/lib/isp-arena` in `/etc/isp-arena.env`.
+Set `ISP_DATA_DIR=/var/lib/isp-arena` in `/etc/isp-arena.env` — without it the app tries to
+write into `/opt/isp-arena/server/data`, which `ProtectSystem=strict` makes read-only, and the
+service crash-loops on first boot.
 
 ## 3. nginx + TLS
 
@@ -151,11 +153,66 @@ sudo nginx -t && sudo systemctl reload nginx
 
 ## 4. Verification after deploy
 
+`preflight` checks the machine; `deploy-check` checks the **running service from the outside** —
+health, security headers, the owner login, and crucially that the demo passwords `admin123`
+… `tech123` are **rejected**. It is read-only (it logs in, reads, logs out).
+
+```bash
+# from the host (works for Docker and systemd alike)
+node server/cli.js deploy-check \
+  --url http://127.0.0.1:4000 \
+  --email owner@example.com --password '…'
+
+# or with Docker (no host checkout needed)
+docker compose exec isp-arena node server/cli.js deploy-check \
+  --url http://127.0.0.1:4000 --email owner@example.com --password '…'
+
+# staging with the demo seed — tolerated, but reported as a warning
+node server/cli.js deploy-check --url http://127.0.0.1:4000 --email admin@isparena.com \
+  --password admin123 --allow-demo --expect-env development
+```
+
+Expected output for a healthy production instance:
+
+```
+  ok   api.health                 HTTP 200
+  ok   api.health.deep            HTTP 200
+  ok   security.headers           x-content-type-options=nosniff, csp=present
+  ok   web.bundle                 index.html served
+  ok   auth.demo_disabled         all demo credentials rejected (401)
+  ok   auth.owner                 signed in as super_admin
+  ok   platform.status            env=production, schema=9, users=1
+  ok   security.sessions          1 session(s) visible
+  ok   ai.agents                   4 agent(s) registered
+  ok   api.openapi               146 documented operations
+  ok   workflows.scheduler        interval 15 min, next due …
+
+  11/11 checks passed · 0 failed · 0 warning(s)
+  deployment looks healthy — http://127.0.0.1:4000
+```
+
+Exit code is `1` if anything failed, so it drops straight into a pipeline or a
+`post-deploy` hook. `npm run deploy:check -- --url …` is the same command.
+
+Also run the local checks:
+
 ```bash
 curl -fsS https://billing.example.com/api/health
 node server/cli.js preflight
 node server/cli.js integrity
 ```
+
+### Troubleshooting (symptom → cause)
+
+| Symptom | Cause / fix |
+|---|---|
+| Process exits immediately with `JWT_SECRET must be set` | Fail-closed by design: set `JWT_SECRET` (≥16 chars, `openssl rand -base64 48`) |
+| Process exits with `ADMIN_EMAIL` / `ADMIN_PASSWORD` error | First production boot needs both; password must be ≥12 chars |
+| `auth.demo_disabled` FAIL — `admin123` works | The instance was seeded with demo data. Delete the data directory (or volume) and boot again with `ADMIN_*` set — never leave this running |
+| `platform.status` FAIL `env=development (expected production)` | `NODE_ENV` is not `production`; cookies lose `Secure`, CSP/Origin rules relax |
+| `web.bundle` WARN (404 at `/`) | API-only deployment (client not built). Fine if intended; otherwise run `npm run build` in the image build |
+| `database is locked` on start | Two processes on one SQLite file. One instance per data directory |
+| `data.owner_seeded` WARN `users=0` | Seed failed or `ISP_DATA_DIR` points at an empty volume |
 
 Then in the UI:
 

@@ -20,6 +20,7 @@
     "test:all": "npm test && npm run test:client",
     "eval:agents": "node server/eval/agent-eval.cli.js",
     "preflight": "node server/cli.js preflight",
+    "deploy:check": "node server/cli.js deploy-check",
     "docker:build": "docker build -t isp-arena:latest .",
     "docker:up": "docker compose up -d --build",
     "docker:logs": "docker compose logs -f --tail=100",

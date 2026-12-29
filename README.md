@@ -105,6 +105,12 @@ Built with **React + Vite + Tailwind CSS** on the front, **Node.js + Express (JW
 
 ## 📦 Deploy
 
+Post-deploy verification is built in — `npm run deploy:check -- --url http://127.0.0.1:4000
+--email owner@example.com --password '…'` checks liveness, deep health, security headers, the SPA
+bundle, the owner login and (most importantly) that the demo passwords are rejected, then exits
+non-zero if anything is off.
+
+
 Production deployment (Docker Compose or systemd + nginx) is documented in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md):
 
 ```bash
@@ -159,7 +165,7 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (**301 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**54 tests**).
+Uses Node's built-in test runner (**307 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**54 tests**).
 
 The digital twin can estimate recovery, not just impact: `POST /twin/recovery/estimate` is a
 read-only, deterministic calculator over the recorded topology — repair duration from

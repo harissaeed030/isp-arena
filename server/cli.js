@@ -10,6 +10,7 @@
  *   node server/cli.js integrity
  *   node server/cli.js preflight
  *   node server/cli.js openapi
+ *   node server/cli.js deploy-check --url http://127.0.0.1:4000 --email owner@example.com --password '…'
  */
 const sqlite = require('./db/sqlite');
 const backup = require('./backup');
@@ -59,6 +60,31 @@ switch (cmd) {
   case 'integrity':
     print(backup.integrityCheck());
     break;
+  case 'deploy-check': {
+    // Post-deploy verification against a *running* instance. Arguments:
+    //   --url <baseUrl> --email <owner> --password <pw> [--allow-demo] [--expect-env production]
+    const args = process.argv.slice(3);
+    const flag = (name, fallback = null) => {
+      const i = args.indexOf(`--${name}`);
+      return i >= 0 && args[i + 1] && !args[i + 1].startsWith('--') ? args[i + 1] : fallback;
+    };
+    const baseUrl = flag('url', process.env.DEPLOY_URL || 'http://127.0.0.1:4000');
+    const { runDeployCheck, formatReport } = require('./services/deploy-check');
+    runDeployCheck({
+      baseUrl,
+      email: flag('email', process.env.DEPLOY_EMAIL || null),
+      password: flag('password', process.env.DEPLOY_PASSWORD || null),
+      allowDemo: args.includes('--allow-demo'),
+      expectEnv: flag('expect-env', 'production'),
+    }).then((report) => {
+      console.log(formatReport(report));
+      if (!report.ok) process.exitCode = 1;
+    }).catch((err) => {
+      console.error(`deploy-check could not run: ${err.message}`);
+      process.exitCode = 1;
+    });
+    break;
+  }
   case 'preflight': {
     bootstrap();
     const report = preflight();
@@ -77,5 +103,7 @@ switch (cmd) {
   restore <id>        restore (takes a safety snapshot first)
   integrity           referential integrity check
   preflight           production readiness check (secrets, build, demo accounts, backups)
+  deploy-check        verify a RUNNING instance over HTTP (health, auth, demo accounts,
+                      governance surfaces); --url --email --password [--allow-demo]
 `);
 }
