@@ -207,7 +207,7 @@ All numbers below were produced locally in this sandbox; nothing is estimated.
 
 | Gate | Command | Result |
 |---|---|---|
-| Backend unit + integration + security | `npm test` | **320 / 320 pass** (34 test files) |
+| Backend unit + integration + security | `npm test` | **320 / 320 pass** (38 test files across `server/`, `server/services/`, `server/integrations/`) |
 | Client | `npm run test:client` | **58 / 58 pass** (10 test files) |
 | Build | `npm run build` | **OK**, 5.9 s |
 | OpenAPI contract | `npm run openapi` + `server/v5.openapi.test.js` | **8 / 8 pass** |
