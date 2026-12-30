@@ -2,7 +2,7 @@
 
 **Report date:** 2026-12-28 · **Repository:** `harissaeed030/isp-arena`
 **Branch worked:** `arena/13132f0f-isp-arena` (base `6c1f8f9`, on top of merged main `46e41c5`)
-**Head at report time:** `33693de` · **Open PR:** [#25](https://github.com/harissaeed030/isp-arena/pull/25)
+**Head at report time:** `fbc1b09` · **Open PR:** [#25](https://github.com/harissaeed030/isp-arena/pull/25)
 **Environment:** local sandbox — Node 22, npm, SQLite + JSON document store. No Docker binary, no router, no OLT, no payment gateway, no paid service.
 **Constraints honoured:** no deployment, no merge, no production data touched, no secrets rotated or exposed, no router configuration pushed, no security control weakened to make a test pass.
 
@@ -214,7 +214,7 @@ All numbers below were produced locally in this sandbox; nothing is estimated.
 | Preflight | `npm run preflight` | `"ok": true` |
 | Agent evaluation | `npm run eval:agents` | 50 labelled contract checks (last run green) |
 | Deploy verification | `npm run deploy:check` against a production-mode boot | **12 / 12 checks passed** (merged increment #23) |
-| CI | GitHub Actions `build-and-test` | **success** on `2c3fe31` and `33693de` |
+| CI | GitHub Actions `build-and-test` | **success** on `2c3fe31` and `33693de`; re-run pending on the docs-only `fbc1b09` |
 
 New tests added in this pass: `server/v5.orchestration.test.js` (7), `server/v5.twin.provenance.test.js` (6), `client/src/pages/DigitalTwin.test.jsx` (4).
 
@@ -245,7 +245,7 @@ Orchestration costs roughly one single-agent run plus ~4 ms of supervision overh
 
 ## 15. Pull request ledger
 
-| PR | Title | Merge commit | State |
+| PR | Title | Commits | State |
 |---|---|---|---|
 | [#14](https://github.com/harissaeed030/isp-arena/pull/14) | Opt-in TOTP two-factor authentication | `214fb69` | merged |
 | [#15](https://github.com/harissaeed030/isp-arena/pull/15) | Org-wide MFA enforcement with break-glass owner | `f7bc7f8` | merged |
@@ -318,4 +318,4 @@ Each of those is a self-contained PR with the same evidence standard as #25.
 
 ---
 
-*Report generated from repository state at `33693de`, with test results produced by the commands in §13. Where a number could not be measured, it is marked as not measured rather than estimated.*
+*Report generated from repository state at `fbc1b09`, with test results produced by the commands in §13. Where a number could not be measured, it is marked as not measured rather than estimated.*
