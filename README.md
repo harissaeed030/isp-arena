@@ -330,6 +330,7 @@ node server/cli.js preflight   # production readiness (secrets, build, demo pass
 | [Authentication](docs/AUTHENTICATION.md) | cookie sessions, CSRF, revocation, reset flow |
 | [Enterprise expansion](docs/ENTERPRISE.md) | feature status across KYC, billing, SLA, AI, HR, OLT |
 | [V5 roadmap](docs/V5_ROADMAP.md) | planet-scale AI platform: what ships today, what is blocked, what is next |
+| [V6 Command Center Report](docs/V6_COMMAND_CENTER_REPORT.md) | evidence-based status: scorecard, bugs + root causes, security/DB findings, test + CI results, PR ledger, blockers |
 | [Readiness Report](docs/READINESS.md) | PASS/BLOCKED status of every module, CI evidence, known limitations |
 
 ## ⚠️ Integration status

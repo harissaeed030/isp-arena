@@ -5,6 +5,9 @@ The V5 brief describes 25 subsystems across ten stages. This repository now cont
 listed below with an honest status; nothing in this document claims a subsystem exists
 because a mockup or placeholder route exists.
 
+Status is summarised end-to-end (with test and CI evidence, confirmed bugs and blocked items) in
+[docs/V6_COMMAND_CENTER_REPORT.md](V6_COMMAND_CENTER_REPORT.md).
+
 Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests + docs),
 **PARTIAL**, **BLOCKED** (hardware, credentials, or an external dependency is required),
 **NOT IMPLEMENTED** (V5 scope, no code yet).
@@ -51,7 +54,7 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Event streaming / time series / warehouse | NOT IMPLEMENTED | No broker, consumer groups or columnar store; the log is polled, not streamed. `workflows` remains reserved |
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
-| OpenAPI document + contract tests | IMPLEMENTED | `GET /api/openapi.json`, `npm run openapi`; generated from the live router stack (177 operations), auth derived from middleware, contract tests prove no drift, labelled `x-schema-completeness: routes-only` |
+| OpenAPI document + contract tests | IMPLEMENTED | `GET /api/openapi.json`, `npm run openapi`; generated from the live router stack (196 operations across 154 paths), auth derived from middleware, contract tests prove no drift, labelled `x-schema-completeness: routes-only` |
 | Request/response schemas + SDKs | NOT IMPLEMENTED | The document currently describes paths, methods, tags, summaries and auth only; no body schemas, no generated clients |
 | MFA (TOTP) + backup codes | IMPLEMENTED | `/auth/mfa/setup|enable|verify|disable`; password alone yields no session; encrypted secrets, hashed single-use backup codes, challenge tokens bound to `tokenVersion`; Login + Security UI |
 | MFA enforcement policy | IMPLEMENTED | `GET/PUT /security/mfa-policy`; required roles are restricted to enrollment + read-only security views until enrolled, self-disable refused, `super_admin` break-glass, audited |
