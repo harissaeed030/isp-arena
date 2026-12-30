@@ -32,6 +32,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Recovery estimation (`/twin/recovery/estimate`) | IMPLEMENTED | Deterministic, read-only estimator: repair duration from operator-supplied minutes per ONU and crew size, travel buffer, parts lead time, working-shift model, technician availability/workload from the real job board, sequential subscriber restoration batches, MRR-prorated revenue exposure, explicit `assumptions`, `confidence` (never above 0.85) and `limitations`. `/twin/simulate` still returns `recovery: null` |
 | Technician / repair-time modelling | IMPLEMENTED | Crew capped by the actual technician pool; per-technician open-job load; repair time is an operator input, not invented telemetry |
 | Recovery confidence indicators | IMPLEMENTED | Score built from mapping completeness, technician availability, supplied lead time, and an explicit "no live telemetry" penalty |
+| Provenance labelling | IMPLEMENTED | `/twin/*` responses carry `provenance` (`dataMode: simulated`, `liveTelemetry: false`, `executesCommands: false`, `recorded[]`, `notRecorded[]`, `note`) and simulations list `assumptions[]`; `/twin/simulate` + `/twin/recovery/estimate` are logged as `readOnly: true` events |
+| Twin console (UI) | IMPLEMENTED | `/twin` page: provenance banner, record flags, coverage stats, OLT failure simulation and recovery estimate with assumptions/limitations/confidence. SIMULATED banner is always visible |
 | Live telemetry ingestion | BLOCKED | Requires OLT/ONT polling; no hardware integration is faked |
 | Fibre/GIS geometry | NOT IMPLEMENTED | No coordinates or fibre runs in the schema |
 | What-if planner UI | NOT IMPLEMENTED | Needs a canvas; the API contract is ready |

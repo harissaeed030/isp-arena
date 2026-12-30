@@ -651,6 +651,29 @@ router.post('/ai/kill-switch', authRequired, requireRole('admin'), requireStepUp
 });
 
 // ------------------------------------------------------------- digital twin
+/**
+ * Provenance block attached to every twin surface. The twin is a model of the
+ * records operators entered; it never talks to equipment, so each response has
+ * to say which parts are recorded facts and which parts are not measured.
+ */
+const TWIN_PROVENANCE = Object.freeze({
+  dataMode: 'simulated',
+  liveTelemetry: false,
+  executesCommands: false,
+  derivedFrom: 'recorded database snapshot entered by staff',
+  recorded: [
+    'customers, plans, nodes, OLTs and ONUs as stored in this instance',
+    'operator-set status flags and PON port assignments',
+  ],
+  notRecorded: [
+    'device reachability, optical signal levels and live OLT/ONU state (never polled)',
+    'traffic counters, queue/QoS state and router configuration',
+    'splitter/feeder topology and subscriber-to-node dependencies',
+  ],
+  note: 'Simulation only — no command is sent to any router, OLT or ONU, and no record is changed.',
+});
+const twinProvenance = () => ({ ...TWIN_PROVENANCE, recorded: [...TWIN_PROVENANCE.recorded], notRecorded: [...TWIN_PROVENANCE.notRecorded] });
+
 function twinState(db, req) {
   const nodes = scoped(db.nodes || [], req);
   const olts = scoped(db.olts || [], req);
@@ -664,7 +687,7 @@ function twinState(db, req) {
   }
   const bound = new Set(onus.map((o) => o.customerId).filter(Boolean));
   return {
-    generatedAt: new Date().toISOString(), live: false,
+    generatedAt: new Date().toISOString(), live: false, provenance: twinProvenance(),
     nodes: nodes.map((n) => ({ id: n.id, name: n.name, type: n.type || 'router', status: n.status || 'unknown' })),
     olts: olts.map((o) => ({ id: o.id, name: o.name, vendor: o.vendor, host: o.host, ponPorts: o.ponPorts, live: Boolean(o.live) })),
     onus: onus.map((o) => ({ id: o.id, serial: o.serial, oltId: o.oltId, ponPort: o.ponPort, customerId: o.customerId, status: o.status, optical: o.optical ?? null })),
@@ -701,7 +724,13 @@ router.post('/twin/simulate', authRequired, requireRole('admin', 'manager'), (re
       impacted: { onus: onus.length, customers: impacted.map((c) => ({ id: c.id, name: c.name, status: c.status })) },
       revenueAtRisk: round2(impacted.filter((c) => c.status === 'active').reduce((s, c) => s + mrrOf(c), 0)),
       recovery: null,
-      limitations: ['No live optical telemetry is available.', 'Splitter/feeder dependencies are not modelled.'],
+      provenance: twinProvenance(),
+      assumptions: [
+        'every ONU recorded against this OLT loses service at once',
+        'revenue at risk is the monthly recurring charge of impacted active subscribers, not downtime-prorated loss',
+        'measured optical levels are absent, so nothing here reflects the real link budget',
+      ],
+      limitations: ['No live optical telemetry is available.', 'Splitter/feeder dependencies are not modelled.', 'Impact is a record-derived upper bound, not a live outage reading.'],
     });
   }
 
@@ -711,7 +740,7 @@ router.post('/twin/simulate', authRequired, requireRole('admin', 'manager'), (re
     if (!node) return res.status(404).json({ error: 'Node not found.' });
     return res.json({
       simulation: 'node_failure', readOnly: true, node: { id: node.id, name: node.name },
-      mapped: false,
+      mapped: false, provenance: twinProvenance(), assumptions: [],
       impacted: { customers: [] },
       reason: 'No subscriber-to-node dependency is recorded, so impact cannot be computed without inventing data. Add dependency mapping before using this simulation operationally.',
     });
@@ -751,7 +780,9 @@ router.post('/twin/recovery/estimate', authRequired, requireRole('admin', 'manag
   };
   const result = twinRecovery.estimateRecovery({ db, scope, type, id, input: parsed.value });
   if (result.error) return res.status(result.error.status).json({ error: result.error.message });
-  res.json(result.estimate);
+  // The estimator is deterministic maths over records; label that explicitly so
+  // a technician never reads an ETA as a live ETA.
+  res.json({ ...result.estimate, provenance: twinProvenance() });
 });
 
 // ------------------------------------------------------------ event log (read)
@@ -784,7 +815,7 @@ router.get('/events', authRequired, requireRole('admin', 'manager'), (req, res) 
 // ------------------------------------------------------------ workflow rules
 // Rules never act on the network, billing or customer records. A rule can only turn
 // a burst of real events into an approval-gated *proposal*, which a human must decide.
-const EVENT_TYPES = ['api.write', 'auth.login', 'auth.session', 'ai.agent_run', 'ai.proposal_decision', 'ai.kill_switch', 'workflow.run'];
+const EVENT_TYPES = ['api.write', 'auth.login', 'auth.session', 'ai.agent_run', 'ai.proposal_decision', 'ai.kill_switch', 'workflow.run', 'twin.simulate', 'twin.estimate'];
 const RULE_ACTIONS = Object.keys(ACTIONS);
 
 function wfConfig(db) {

@@ -15,6 +15,12 @@ function eventConfig(db) {
   return { enabled: raw.enabled !== false, retentionDays: days, maxRows };
 }
 
+/**
+ * Read-only actions that still deserve an audit trail (who simulated an outage?)
+ * are logged with `readOnly: true` so nothing in the log implies a mutation.
+ */
+const READ_ONLY_TYPES = new Set(['twin.simulate', 'twin.estimate']);
+
 function typeOf(path) {
   if (path === '/auth/login') return 'auth.login';
   if (path.startsWith('/auth/')) return 'auth.session';
@@ -22,6 +28,8 @@ function typeOf(path) {
   if (/^\/ai\/proposals\/[^/]+\/(approve|reject)$/.test(path)) return 'ai.proposal_decision';
   if (path === '/ai/kill-switch') return 'ai.kill_switch';
   if (path === '/workflows/run') return 'workflow.run';
+  if (path === '/twin/simulate') return 'twin.simulate';
+  if (path === '/twin/recovery/estimate') return 'twin.estimate';
   return 'api.write';
 }
 
@@ -57,10 +65,12 @@ function eventLog(req, res, next) {
     recorded = true;
     if (res.statusCode >= 400) return;
     try {
+      const type = typeOf(req.path);
       updateDB((db) => recordEvent(db, req, {
         id: `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
         at: new Date().toISOString(),
-        type: typeOf(req.path),
+        type,
+        readOnly: READ_ONLY_TYPES.has(type),
         action: describe(req.method, `/api${req.path}`),
         method: req.method,
         path: req.path,
