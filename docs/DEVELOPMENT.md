@@ -16,6 +16,7 @@ server/
   routes-enterprise.js   Tenancy, IPAM, integrations, backups, security
   routes-expansion.js    Additive JSON modules (HR, KYC, exports, assistant)
   routes-v5.js           Governance, AI, workflows and platform status
+  services/workflow-scheduler.js  Opt-in scheduler, retry state and timer lifecycle
   tenancy.js             Roles, permissions, JSON tenancy migration
   bootstrap.js           Migration + demo seeding for SQLite
   backup.js              Backup / restore / integrity

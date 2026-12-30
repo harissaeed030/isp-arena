@@ -93,6 +93,7 @@ Built with **React + Vite + Tailwind CSS** on the front, **Node.js + Express (JW
 - Staff management (create users, change roles, enable/disable)
 - In-app notifications with unread badge
 - **Audit trail** of every state-changing action (user, role, action, endpoint, IP)
+- **Scheduled workflow evaluator** — opt-in, tenant-scoped proposal generation with persisted retry/backoff and admin manual recovery; never auto-approves actions
 - **Global search** (`⌘K` / `Ctrl+K`) across customers, tickets, invoices and leads
 - **Bulk actions** on customers: activate, suspend, invoice or delete in one go
 - My Account page: profile update + password change
@@ -176,7 +177,7 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (**259 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**50 tests**).
+Uses Node's built-in test runner (**290 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights, scheduled workflow controls and XSS escaping (**51 tests**).
 
 Enterprise coverage: super-admin permissions, **tenant isolation**, permission gating on
 integrations/backups/security, password-reset lifecycle (single use + session revocation),
@@ -249,6 +250,7 @@ All endpoints are under `/api`. Private routes require `Authorization: Bearer <t
 | Reports | `GET /reports` |
 | Usage | `GET /usage`, `GET /usage/:customerId` |
 | Notifications | `GET/POST /notifications`, `PUT /notifications/read-all` |
+| Workflow scheduler | `GET /workflows/scheduler`, `POST /workflows/scheduler/run` |
 | Staff | `GET/POST /users`, `PUT /users/:id` |
 | Settings | `GET/PUT /settings` |
 | Portal | `GET /portal/me`, `POST /portal/pay`, `POST /portal/tickets` |
@@ -263,6 +265,7 @@ All endpoints are under `/api`. Private routes require `Authorization: Bearer <t
 | `PORT` | `4000` | API port |
 | `JWT_SECRET` | dev fallback | **Set this in production** |
 | `NODE_ENV` | — | `test` silences request logging |
+| `WORKFLOW_SCHEDULER_INTERVAL_SECONDS` | `0` | Opt-in proposal-only background workflow evaluation; `0` keeps manual-only mode |
 
 Copy `.env.example` to `.env` and supply a strong `JWT_SECRET` before deploying.
 

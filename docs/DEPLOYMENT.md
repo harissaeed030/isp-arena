@@ -72,6 +72,8 @@ cp .env.example .env
 #   NODE_ENV=production
 #   JWT_SECRET=$(node -e "console.log(require('crypto').randomBytes(48).toString('hex'))")
 #   APP_URL=https://billing.example.com
+#   # Optional proposal-only workflow scheduler (0 = disabled):
+#   WORKFLOW_SCHEDULER_INTERVAL_SECONDS=300
 
 # Compose reads JWT_SECRET from .env and passes it explicitly to the container;
 # an unset/empty value stops Compose with a configuration error.

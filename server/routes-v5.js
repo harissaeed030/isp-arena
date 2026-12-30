@@ -708,6 +708,45 @@ function evaluateRules(db, req, { dryRun }) {
   return { dryRun: Boolean(dryRun), rulesEvaluated: rules.length, outcomes, proposalsCreated: created };
 }
 
+// System runs need the same evaluator as an HTTP request, but without a user
+// session. A synthetic admin scoped to one tenant keeps every event and rule
+// inside that tenant; the scheduler never receives a platform-wide req object.
+// `tenantId` is also used by authenticated tenant-admin manual runs.
+function evaluateTenantRules(db, tenantId, { dryRun = false } = {}) {
+  const req = {
+    user: {
+      id: 'workflow-scheduler', name: 'Workflow scheduler', role: 'admin', tenantId,
+    },
+  };
+  return evaluateRules(db, req, { dryRun });
+}
+
+function evaluateAllTenantRules(db, { dryRun = false, tenantId = null } = {}) {
+  const tenantIds = new Set();
+  if (tenantId) {
+    tenantIds.add(tenantId);
+  } else {
+    for (const rule of db.workflowRules || []) tenantIds.add(rule.tenantId || DEFAULT_TENANT);
+    if (tenantIds.size === 0) tenantIds.add(DEFAULT_TENANT);
+  }
+
+  const tenants = [...tenantIds].map((tenantId) => {
+    const result = evaluateTenantRules(db, tenantId, { dryRun });
+    return {
+      ...result,
+      tenantId,
+      outcomes: result.outcomes.map((outcome) => ({ ...outcome, tenantId })),
+    };
+  });
+  return {
+    dryRun: Boolean(dryRun),
+    tenants,
+    rulesEvaluated: tenants.reduce((sum, result) => sum + result.rulesEvaluated, 0),
+    proposalsCreated: tenants.flatMap((result) => result.proposalsCreated),
+    outcomes: tenants.flatMap((result) => result.outcomes),
+  };
+}
+
 router.get('/workflows/rules', authRequired, requireRole('admin', 'manager'), (req, res) => {
   const db = readDB();
   const cfg = wfConfig(db);
@@ -804,6 +843,31 @@ router.get('/workflows/runs', authRequired, requireRole('admin', 'manager'), (re
   res.json({ total: rows.length, runs: rows.slice(0, 50) });
 });
 
+router.get('/workflows/scheduler', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const { schedulerView } = require('./services/workflow-scheduler');
+  res.json(schedulerView(readDB(), req));
+});
+
+router.post('/workflows/scheduler/run', authRequired, requireRole('admin'), (req, res) => {
+  const { runScheduledWorkflows, schedulerView } = require('./services/workflow-scheduler');
+  // Manual runs are available even when the background loop is opted out. A
+  // tenant admin is restricted to their own tenant; only a platform owner can
+  // force a platform-wide run. Policy gates and proposal-only safety remain
+  // identical to the background evaluator.
+  const tenantId = req.user.role === 'super_admin' ? null : tenantOf(req);
+  const result = runScheduledWorkflows({ force: true, tenantId });
+  const scheduler = result.scheduler && req.user.role !== 'super_admin'
+    ? schedulerView(readDB(), req)
+    : result.scheduler;
+  if (!result.ok) {
+    return res.status(500).json({ error: result.error, code: 'SCHEDULER_FAILED', scheduler });
+  }
+  if (result.skipped === 'policy') {
+    return res.status(403).json({ error: 'Workflow or AI execution is disabled by policy.', code: 'AI_DISABLED', scheduler });
+  }
+  res.json({ ...result, scheduler });
+});
+
 // ------------------------------------------------------- platform observability
 function platformStatus(req) {
   const db = readDB();
@@ -897,3 +961,6 @@ router.get('/platform/health/deep', authRequired, requireRole('admin', 'manager'
 });
 
 module.exports = router;
+// Internal system entrypoints share the exact manual evaluation implementation.
+module.exports.evaluateTenantRules = evaluateTenantRules;
+module.exports.evaluateAllTenantRules = evaluateAllTenantRules;

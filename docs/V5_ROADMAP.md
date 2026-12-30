@@ -41,8 +41,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Deep health | IMPLEMENTED | `GET /platform/health/deep`: DB read, SQLite `PRAGMA quick_check`, backup dir, rate-limit store; `503` on failure |
 | Durable event log | IMPLEMENTED | `GET /events`, schema v7; records successful writes only (`auth.login`, `ai.agent_run`, `api.write`, …), appended synchronously before the response, pruned by age (30 d) and rows (5000, floor 50), tenant-scoped, no credentials |
 | Workflow rules engine (proposal-only) | IMPLEMENTED | `GET/POST /workflows/rules`, `POST /workflows/run`, `GET /workflows/runs`; a burst of real events creates an approval-gated proposal, deduped per window, capped per run. Rules cannot execute or auto-approve; dry runs create nothing |
-| Workflow scheduler / streaming runtime | NOT IMPLEMENTED | Evaluation is manual or on-demand (`POST /workflows/run`); no background loop, no broker, no retries/DLQ |
-| Event streaming / time series / warehouse | NOT IMPLEMENTED | No broker, consumer groups or columnar store; the log is polled, not streamed. `workflows` remains reserved |
+| Workflow scheduler (proposal-only) | IMPLEMENTED | Opt-in background evaluator (`WORKFLOW_SCHEDULER_INTERVAL_SECONDS`), per-tenant runs, persisted exponential backoff and admin manual recovery; no auto-approval or action execution |
+| Event streaming / broker / DLQ | NOT IMPLEMENTED | The durable log is polled, not streamed; there is no broker, consumer group or dead-letter queue |
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
 | OpenAPI / SDK / contract tests | NOT IMPLEMENTED | API is documented in `docs/API.md` only |
@@ -71,7 +71,8 @@ hardware/credential decision from the operator.
    the REST API; the 19 V5 tests plus the existing IDOR suites enforce it.
 6. **Reversible, fail-closed schema.** JSON schema v8 adds `aiRuns`, `aiProposals`, `workflows`,
    `events`, `workflowRules`, `workflowRuns`, `settings.ai` (dual control + TTL),
-   `settings.events` (retention) and `settings.workflows` (rule limits). Upgrading a
+   `settings.events` (retention), `settings.workflows` (rule limits) and the optional
+   `settings.workflowScheduler` retry/run state. Upgrading a
    pre-V5 database keeps business rows byte-identical and brings AI up **disabled with the kill
    switch on** until an operator opts in; `migrateJSON` upgrades v4 data in place and fresh seeds are already
    normalised.
@@ -79,7 +80,7 @@ hardware/credential decision from the operator.
 ## Next safe increments (in dependency order)
 
 1. ~~Approval queue + executor with dual control and full audit~~ (shipped in schema v6).
-2. ~~Event log producer + workflow rules over the log~~ (shipped in schemas v7–v8); next: a scheduled evaluator with backoff, or per-endpoint schemas + typed client.
+2. ~~Event log producer + workflow rules over the log~~ (shipped in schemas v7–v8) and ~~scheduled proposal-only evaluator with persisted backoff~~ (shipped). Next: per-endpoint schemas + typed client, or a broker/DLQ design.
 3. Live twin telemetry as a **read-only adapter** once OLT credentials exist (currently BLOCKED).
 4. ~~OpenAPI generation from the existing routers + contract tests~~ (shipped). Next: describe request/response schemas, then generate a typed client.
 5. MFA + device trust before any marketplace/plugin work.

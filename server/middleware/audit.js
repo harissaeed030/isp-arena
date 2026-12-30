@@ -45,6 +45,8 @@ const LABELS = [
   [/^POST \/api\/ai\/proposals\/[^/]+\/approve$/, 'Approved AI action proposal'],
   [/^POST \/api\/ai\/proposals\/[^/]+\/reject$/, 'Rejected AI action proposal'],
   [/^POST \/api\/workflows\/run$/, 'Evaluated workflow rules'],
+  [/^GET \/api\/workflows\/scheduler$/, 'Workflow scheduler status'],
+  [/^POST \/api\/workflows\/scheduler\/run$/, 'Ran scheduled workflow evaluation'],
   [/^POST \/api\/workflows\/rules$/, 'Created workflow rule'],
   [/^PUT \/api\/workflows\/rules\/[^/]+$/, 'Updated workflow rule'],
   [/^DELETE \/api\/workflows\/rules\/[^/]+$/, 'Deleted workflow rule'],

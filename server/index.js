@@ -1,6 +1,7 @@
 const { createApp } = require('./app');
 const { readDB } = require('./db');
 const suspender = require('./services/suspender');
+const workflowScheduler = require('./services/workflow-scheduler');
 
 const PORT = process.env.PORT || 4000;
 const app = createApp();
@@ -42,6 +43,12 @@ if (process.env.NODE_ENV !== 'test' && intervalMinutes > 0) {
   console.log(`Automation scheduler armed — every ${intervalMinutes} minute(s) (set AUTOMATION_INTERVAL_MINUTES=0 to disable)`);
 }
 
+// Workflow evaluation is independently opt-in. It shares the proposal-only
+// engine and is stopped with the same graceful shutdown as suspension automation.
+const workflowRuntime = process.env.NODE_ENV !== 'test'
+  ? workflowScheduler.startWorkflowScheduler()
+  : { stop() {} };
+
 /**
  * Graceful shutdown: stop accepting connections, let in-flight requests finish,
  * then exit. A second signal or a 10s deadline forces termination so deploys and
@@ -52,6 +59,7 @@ function shutdown(signal) {
   if (shuttingDown) process.exit(1);
   shuttingDown = true;
   if (timer) clearInterval(timer);
+  workflowRuntime.stop();
   console.log(`${signal} received — shutting down gracefully…`);
   const force = setTimeout(() => {
     console.error('Shutdown deadline reached, exiting forcefully.');

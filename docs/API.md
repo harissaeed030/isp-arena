@@ -38,9 +38,31 @@ PPPoE secrets are encrypted (AES-256-GCM) and never returned; KYC numbers are ma
 | AI governance | `POST /ai/kill-switch` | Admin (super admin / tenant admin); per-tenant daily budget and kill switch |
 | AI approvals | `GET /ai/proposals?status=`, `POST /ai/proposals/:id/approve`, `POST /ai/proposals/:id/reject` | Admin-only decisions; dual control; 7-day TTL; only `open_review_ticket` is executable |
 | Digital twin | `GET /twin/state`, `POST /twin/simulate` | Graph built from OLT/ONU/customer rows plus configured nodes; simulations are read-only |
-| Workflow rules | `GET/POST /workflows/rules`, `PUT/DELETE /workflows/rules/:id`, `POST /workflows/run`, `GET /workflows/runs` | Rules only create approval-gated proposals (`source: workflow`); no execution, no scheduler. Admin writes, admin+manager reads. `dryRun: true` reports matches without creating anything |
+| Workflow rules | `GET/POST /workflows/rules`, `PUT/DELETE /workflows/rules/:id`, `POST /workflows/run`, `GET /workflows/runs` | Rules only create approval-gated proposals (`source: workflow`); no execution. Admin writes, admin+manager reads. `dryRun: true` reports matches without creating anything |
+| Workflow scheduler | `GET /workflows/scheduler`, `POST /workflows/scheduler/run` | Opt-in background evaluation with persisted retry/backoff state; admin-only manual Run now. Same proposal-only safety as manual runs |
 | Events | `GET /events?type=&since=&limit=` | Append-only log of successful writes; tenant-scoped; bounded by `settings.events` (`retentionDays` 30, `maxRows` 5000, min 50); no mutation routes |
 | Platform | `GET /platform/status`, `GET /platform/health/deep` | Deep health returns `503` when any probe fails; tenant count only for platform owners |
+
+### Scheduled workflow evaluator
+
+`GET /workflows/scheduler` (admin/manager) returns the background opt-in state,
+interval, last/next run, consecutive failures and last error. Tenant staff receive
+only their own tenant's run metadata; platform owners receive the global retry
+state. `POST /workflows/scheduler/run` (admin only) forces one evaluation through
+the same engine as `POST /workflows/run`; a tenant admin is restricted to their
+own tenant, while a super admin can run all tenants. It does not bypass the
+AI/workflow kill switches.
+The background loop starts only when `WORKFLOW_SCHEDULER_INTERVAL_SECONDS` is
+positive (default `0`). Optional retry settings are
+`WORKFLOW_SCHEDULER_MAX_RETRIES` (default 3), `WORKFLOW_SCHEDULER_BACKOFF_MS`
+(default 1000) and `WORKFLOW_SCHEDULER_MAX_BACKOFF_MS` (default 60000).
+
+Each tenant has its own run-history row and audit entry. A failed attempt is
+persisted before the response; retries use capped exponential backoff. After the
+retry budget the background scheduler pauses until a super admin performs an
+authenticated platform-wide manual run. Tenant-admin manual runs use separate
+tenant retry state and do not reset the platform-wide budget. Scheduled
+evaluation creates pending proposals only and never executes an action.
 
 Agent error codes: `400 PROMPT_INJECTION`, `400 INVALID_INPUT`, `403 AI_DISABLED`,
 `403 FORBIDDEN`, `404 UNKNOWN_AGENT`, `429 AI_BUDGET_EXCEEDED`, `403 DUAL_CONTROL`,

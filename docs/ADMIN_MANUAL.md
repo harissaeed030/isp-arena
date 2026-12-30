@@ -88,6 +88,22 @@ The background scheduler runs every `AUTOMATION_INTERVAL_MINUTES` (default 60) a
 
 Email delivery (password resets, reminders, notices) uses the SMTP server configured under **Integrations → Email (SMTP)**. Use **Test connection** and **Send test email** to prove the credentials work before enabling customer-facing mail. When SMTP is not configured, the app never reports a message as sent.
 
+## Scheduled workflow evaluation
+
+**AI Insights → Workflow rules** shows the proposal-only scheduler status and recent runs.
+The background loop is disabled by default. To opt in, set
+`WORKFLOW_SCHEDULER_INTERVAL_SECONDS` to a positive number of seconds (for example `300`);
+set it to `0` to disable the loop. An admin can always use **Run scheduler now** for a manual
+evaluation, even when the loop is off. A tenant admin runs only their own tenant;
+a super admin can run the platform-wide evaluation.
+
+Scheduled runs use the same tenant-scoped rules and event windows as manual runs. They can
+create pending proposals only—never approve them, execute billing/network changes, or contact
+customers. Failures are persisted with exponential backoff; after the retry budget the
+background scheduler pauses and a super admin can recover it with **Run scheduler now**.
+Tenant-admin manual runs use separate tenant retry state and do not reset that platform-wide
+budget. Run history and audit entries identify the scheduler as the system actor.
+
 ## SMS and WhatsApp
 
 **Integrations → SMS gateway / WhatsApp Cloud API** accept real provider credentials (Twilio account SID + auth token + sender ID; Meta phone number ID + access token). Both have a *send test* action with a recipient field: the API is called for real, and a failure reports the stage (`config`, `connect`, `http`, `response`, `validation`) instead of pretending.

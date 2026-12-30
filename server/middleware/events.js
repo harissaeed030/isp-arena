@@ -21,7 +21,7 @@ function typeOf(path) {
   if (/^\/ai\/agents\/[^/]+\/run$/.test(path)) return 'ai.agent_run';
   if (/^\/ai\/proposals\/[^/]+\/(approve|reject)$/.test(path)) return 'ai.proposal_decision';
   if (path === '/ai/kill-switch') return 'ai.kill_switch';
-  if (path === '/workflows/run') return 'workflow.run';
+  if (path === '/workflows/run' || path === '/workflows/scheduler/run') return 'workflow.run';
   return 'api.write';
 }
 

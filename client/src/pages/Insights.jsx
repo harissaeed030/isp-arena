@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity, GitBranch } from 'lucide-react';
+import { Sparkles, TrendingUp, Users, AlertTriangle, LifeBuoy, Network, Boxes, Download, ShieldCheck, Activity, GitBranch, Play, RefreshCw, Clock } from 'lucide-react';
 import { api, money, num, fmtDateTime } from '../lib/api';
 import { Badge, Card, SectionTitle, Spinner, EmptyState } from '../components/ui';
 import { useAuth } from '../context/AuthContext';
@@ -22,16 +22,25 @@ export default function Insights() {
   const [events, setEvents] = useState([]);
   const [workflows, setWorkflows] = useState(null);
   const [wfMessage, setWfMessage] = useState('');
+  const [scheduler, setScheduler] = useState(null);
+  const [runs, setRuns] = useState([]);
+  const [schedulerMessage, setSchedulerMessage] = useState('');
+  const [schedulerBusy, setSchedulerBusy] = useState(false);
   const [decision, setDecision] = useState('');
 
   const canDecide = ['admin', 'super_admin'].includes(user?.role);
   const loadQueue = () => api.get('/ai/proposals?status=pending').then(setQueue).catch(() => setQueue({ proposals: [], counts: {} }));
+  const loadWorkflowRuntime = () => {
+    api.get('/workflows/scheduler').then(setScheduler).catch(() => setScheduler(null));
+    api.get('/workflows/runs').then((r) => setRuns(r.runs || [])).catch(() => setRuns([]));
+  };
 
   useEffect(() => {
     api.get('/assistant/insights').then(setData).catch((e) => setErr(e.message));
     loadQueue();
     api.get('/events?limit=8').then((r) => setEvents(r.events || [])).catch(() => setEvents([]));
     api.get('/workflows/rules').then(setWorkflows).catch(() => setWorkflows({ rules: [] }));
+    loadWorkflowRuntime();
   }, []);
 
   const dryRun = async () => {
@@ -42,6 +51,20 @@ export default function Insights() {
       setWfMessage(`${matched} of ${out.rulesEvaluated} rule(s) matched in a dry run — nothing was created.`);
     } catch (e) {
       setWfMessage(e.message);
+    }
+  };
+
+  const runScheduler = async () => {
+    setSchedulerBusy(true);
+    setSchedulerMessage('');
+    try {
+      const result = await api.post('/workflows/scheduler/run', {});
+      setSchedulerMessage(`Scheduled evaluation complete — ${result.rulesEvaluated || 0} rule(s), ${result.proposalsCreated?.length || 0} proposal(s) created. Nothing was executed.`);
+    } catch (e) {
+      setSchedulerMessage(e.message);
+    } finally {
+      setSchedulerBusy(false);
+      loadWorkflowRuntime();
     }
   };
 
@@ -184,6 +207,37 @@ export default function Insights() {
             ))}
           </ul>
         )}
+        <div className="mt-4 rounded-xl border border-slate-200 p-3 dark:border-slate-700">
+          <div className="flex flex-wrap items-center gap-2">
+            <Clock size={14} className="text-brand-600" />
+            <h4 className="text-sm font-semibold">Scheduled evaluator</h4>
+            <Badge tone={scheduler?.enabled ? 'green' : 'slate'}>{scheduler?.enabled ? 'background on' : 'manual only'}</Badge>
+            {canDecide && (
+              <button className="btn-primary btn-sm ml-auto" onClick={runScheduler} disabled={schedulerBusy}>
+                {schedulerBusy ? <RefreshCw size={13} className="animate-spin" /> : <Play size={13} />}
+                {schedulerBusy ? 'Running…' : 'Run scheduler now'}
+              </button>
+            )}
+          </div>
+          <p className="mt-2 text-[11px] text-slate-500">
+            {scheduler?.enabled
+              ? `Every ${scheduler.intervalSeconds}s · next ${fmtDateTime(scheduler.nextRunAt)}`
+              : 'Background loop is off; an admin can run the same evaluation manually.'}
+          </p>
+          {scheduler?.lastRunAt && <p className="mt-1 text-[11px] text-slate-400">Last run {fmtDateTime(scheduler.lastRunAt)} · {scheduler.status}</p>}
+          {scheduler?.lastError && <p className="mt-2 text-xs text-rose-600 dark:text-rose-300">{scheduler.lastError}</p>}
+          {schedulerMessage && <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{schedulerMessage}</p>}
+          {runs.length > 0 && (
+            <ul className="mt-3 divide-y divide-slate-100 text-[11px] dark:divide-slate-800">
+              {runs.slice(0, 3).map((run) => (
+                <li key={run.id} className="flex items-center justify-between gap-2 py-1.5">
+                  <span>{fmtDateTime(run.at)} · {run.rulesEvaluated} rule(s) · {run.proposalsCreated} proposal(s)</span>
+                  <Badge tone={run.status === 'completed' ? 'green' : 'rose'}>{run.status}</Badge>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
         {wfMessage && <p className="mt-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-600 dark:bg-slate-800 dark:text-slate-300">{wfMessage}</p>}
         <p className="mt-2 text-[11px] text-slate-500">Rules cannot execute anything; matching creates a proposal that still needs a second admin.</p>
       </Card>
