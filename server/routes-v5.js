@@ -16,6 +16,7 @@ const express = require('express');
 const { readDB, updateDB, uid } = require('./db');
 const scheduler = require('./services/workflow-scheduler');
 const twinRecovery = require('./services/twin-recovery');
+const orchestrator = require('./services/agent-orchestrator');
 const { authRequired, requireRole, requireStepUp } = require('./middleware/auth');
 const { getStore } = require('./middleware/rate-store');
 const backup = require('./backup');
@@ -240,6 +241,22 @@ const AGENTS = [
   },
 ];
 
+/**
+ * Pure computation for one agent: only its declared tools run, nothing is
+ * persisted. Shared by `POST /ai/agents/:id/run` and the orchestrator so the two
+ * paths can never drift apart in behaviour.
+ */
+function computeAgentRun(agent, db, req, input = {}) {
+  const results = agent.tools.map((toolId) => ({ tool: toolId, ...TOOLS[toolId].run(db, req, input) }));
+  const anomalies = results.flatMap((r) => r.data?.anomalies || []);
+  const risks = results.flatMap((r) => r.data?.risks || []);
+  const actions = [];
+  if (anomalies.length) actions.push({ type: 'review_billing_anomalies', summary: `${anomalies.length} billing anomaly(ies) need human review.` });
+  if (risks.length) actions.push({ type: 'contact_churn_risk_customers', summary: `${risks.length} subscriber(s) scored as churn risk.` });
+  if (actions.length) actions.push({ type: 'open_review_ticket', summary: `${actions.length} finding(s) from ${agent.name} need an internal follow-up.` });
+  return { results, actions };
+}
+
 function auditRun(db, req, entry) {
   db.aiRuns = db.aiRuns || [];
   db.aiRuns.unshift(entry);
@@ -300,14 +317,8 @@ router.post('/ai/agents/:id/run', authRequired, requireRole('admin', 'manager'),
 
   const started = Date.now();
   // Allowlist: only the agent's declared tools can run, regardless of input.
-  const results = agent.tools.map((toolId) => ({ tool: toolId, ...TOOLS[toolId].run(db, req, req.body || {}) }));
+  const { results, actions } = computeAgentRun(agent, db, req, req.body || {});
   const durationMs = Date.now() - started;
-  const anomalies = results.flatMap((r) => r.data?.anomalies || []);
-  const risks = results.flatMap((r) => r.data?.risks || []);
-  const actions = [];
-  if (anomalies.length) actions.push({ type: 'review_billing_anomalies', summary: `${anomalies.length} billing anomaly(ies) need human review.` });
-  if (risks.length) actions.push({ type: 'contact_churn_risk_customers', summary: `${risks.length} subscriber(s) scored as churn risk.` });
-  if (actions.length) actions.push({ type: 'open_review_ticket', summary: `${actions.length} finding(s) from ${agent.name} need an internal follow-up.` });
 
   const runId = uid('air');
   const ttlMs = proposalTtlDays(db) * 86_400_000;
@@ -356,6 +367,154 @@ router.post('/ai/agents/:id/run', authRequired, requireRole('admin', 'manager'),
     if (d.aiProposals.length > 2000) d.aiProposals.length = 2000;
   });
   res.json(output);
+});
+
+// ------------------------------------------------- multi-agent orchestration
+// A supervisor runs several governed agents in one pass with per-agent timeouts,
+// bounded retries and de-duplicated proposals. It coordinates; it never gains
+// authority: actions still require human approval.
+function agentExecutor(agentId, db, req, input) {
+  const agent = AGENTS.find((a) => a.id === agentId);
+  if (!agent) throw Object.assign(new Error(`unknown agent: ${agentId}`), { code: 'UNKNOWN_AGENT' });
+  const { results, actions } = computeAgentRun(agent, db, req, { input });
+  const anomalies = results.flatMap((r) => r.data?.anomalies || []);
+  const risks = results.flatMap((r) => r.data?.risks || []);
+  return {
+    summary: results.map((r) => r.summary).join(' '),
+    toolsUsed: results.map((r) => r.tool),
+    actions,
+    findings: { anomalies: anomalies.length, risks: risks.length, openTickets: Number(results.find((r) => r.data?.open !== undefined)?.data?.open || 0) },
+  };
+}
+
+router.post('/ai/orchestrations', authRequired, requireRole('admin', 'manager'), async (req, res) => {
+  const requested = req.body?.agents;
+  if (!Array.isArray(requested) || requested.length === 0) {
+    return res.status(400).json({ error: 'agents must be a non-empty array of agent ids.' });
+  }
+  const agentIds = [...new Set(requested.map((a) => String(a)))];
+  const unknown = agentIds.filter((id) => !AGENTS.some((a) => a.id === id));
+  if (unknown.length) {
+    return res.status(400).json({ error: `unknown agent(s): ${unknown.join(', ')}`, knownAgents: AGENTS.map((a) => a.id) });
+  }
+  if (agentIds.length > orchestrator.DEFAULTS.maxAgents) {
+    return res.status(400).json({ error: `at most ${orchestrator.DEFAULTS.maxAgents} agents may run in one orchestration.` });
+  }
+  const rawInput = String(req.body?.input || '');
+  if (rawInput.length > 500) return res.status(400).json({ error: 'input must be 500 characters or fewer.' });
+  const input = rawInput.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+  if (INJECTION_RE.test(input)) {
+    return res.status(400).json({ error: 'Prompt-injection pattern detected; request refused.', code: 'PROMPT_INJECTION' });
+  }
+
+  const db = readDB();
+  const cfg = aiConfig(db);
+  if (!cfg.enabled || cfg.killSwitch) {
+    return res.status(403).json({ error: 'AI execution is disabled by governance policy.', code: 'AI_DISABLED' });
+  }
+  const runsToday = (db.aiRuns || []).filter((r) => String(r.at).startsWith(today()) && (req.user.role === 'super_admin' || r.tenantId === tenantOf(req)));
+  if (runsToday.length + agentIds.length > cfg.maxRunsPerDay) {
+    return res.status(429).json({
+      error: `Daily AI budget reached (${cfg.maxRunsPerDay} runs); this orchestration needs ${agentIds.length} run(s).`,
+      code: 'AI_BUDGET_EXCEEDED',
+    });
+  }
+
+  const result = await orchestrator.orchestrate({
+    db, req, agentIds, input, executor: agentExecutor,
+    options: { timeoutMs: Number(cfg.orchestrationTimeoutMs) || undefined, maxRetries: Number(cfg.orchestrationMaxRetries) },
+  });
+
+  const nowMs = Date.now();
+  const orchestrationId = uid('aor');
+  const at = new Date(nowMs).toISOString();
+  const ttlMs = proposalTtlDays(db) * 86_400_000;
+  const proposalRecords = result.proposals.map((action) => {
+    const meta = ACTIONS[action.type] || { title: action.type, executable: false, reason: 'Unrecognised action; manual handling only.' };
+    return {
+      id: uid('aip'), runId: orchestrationId, orchestrationId, tenantId: tenantOf(req),
+      agentId: action.contributors[0], contributors: action.contributors,
+      actionType: action.type, title: meta.title, summary: action.summary,
+      executable: Boolean(meta.executable), executionNote: meta.reason, status: 'pending',
+      proposedBy: { userId: req.user.id, name: req.user.name, role: req.user.role },
+      createdAt: at, expiresAt: new Date(nowMs + ttlMs).toISOString(),
+      decision: null, execution: null,
+    };
+  });
+
+  updateDB((d) => {
+    d.aiOrchestrations = d.aiOrchestrations || [];
+    d.aiOrchestrations.unshift({
+      id: orchestrationId, at, tenantId: tenantOf(req),
+      requestedBy: { userId: req.user.id, name: req.user.name, role: req.user.role },
+      inputLength: input.length,
+      inputHash: crypto.createHash('sha256').update(input).digest('hex'),
+      agents: result.agents.map((a) => ({ agentId: a.agentId, status: a.status, attempts: a.attempts, durationMs: a.durationMs, error: a.error || null, code: a.code || null })),
+      proposals: proposalRecords.map((p) => p.id),
+      findings: result.findings,
+      quality: result.quality,
+      totals: result.totals,
+    });
+    if (d.aiOrchestrations.length > 200) d.aiOrchestrations.length = 200;
+
+    d.aiProposals = d.aiProposals || [];
+    d.aiProposals.unshift(...proposalRecords);
+    if (d.aiProposals.length > 2000) d.aiProposals.length = 2000;
+
+    for (const agent of result.agents) {
+      auditRun(d, req, {
+        id: uid('air'), orchestrationId, agentId: agent.agentId, userId: req.user.id, tenantId: tenantOf(req),
+        at: new Date().toISOString(), success: agent.status === 'ok', durationMs: agent.durationMs,
+        tools: agent.toolsUsed, attempts: agent.attempts, error: agent.error || null,
+        inputLength: input.length, inputHash: crypto.createHash('sha256').update(input).digest('hex'),
+        proposedActions: proposalRecords.filter((p) => p.contributors?.includes(agent.agentId)).length,
+        executedActions: 0,
+      });
+    }
+  });
+
+  res.status(201).json({
+    id: orchestrationId, at, readOnly: true, executesCommands: false,
+    agents: result.agents,
+    proposals: proposalRecords.map((p) => ({
+      id: p.id, type: p.actionType, title: p.title, requiresApproval: true, executed: false,
+      executable: p.executable, contributors: p.contributors,
+    })),
+    findings: result.findings,
+    quality: result.quality,
+    totals: result.totals,
+    governance: result.governance,
+    explanation: {
+      method: 'deterministic rules over the tenant snapshot; no external model call',
+      toolsPerAgent: Object.fromEntries(result.agents.map((a) => [a.agentId, a.toolsUsed])),
+      supervision: 'sequential, per-agent timeout, bounded retries, proposals de-duplicated by action type',
+      promptStored: false,
+      confidence: 'high for recorded data, limited by missing hardware telemetry',
+    },
+  });
+});
+
+router.get('/ai/orchestrations', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const rows = scoped(db.aiOrchestrations || [], req);
+  res.json({
+    total: rows.length,
+    orchestrations: rows.slice(0, 50).map(({ inputHash, ...safe }) => ({ ...safe, promptHash: inputHash?.slice(0, 12) })),
+  });
+});
+
+router.get('/ai/orchestrations/:id', authRequired, requireRole('admin', 'manager'), (req, res) => {
+  const db = readDB();
+  const row = (db.aiOrchestrations || []).find((o) => o.id === req.params.id);
+  if (!row || !canSee(req, row)) return res.status(404).json({ error: 'Orchestration not found.' });
+  const proposals = (db.aiProposals || []).filter((p) => p.orchestrationId === row.id && canSee(req, p));
+  res.json({
+    ...row, inputHash: undefined, promptHash: row.inputHash?.slice(0, 12),
+    proposalDetails: proposals.map((p) => ({
+      id: p.id, type: p.actionType, title: p.title, status: p.status,
+      executable: p.executable, contributors: p.contributors || [],
+    })),
+  });
 });
 
 router.get('/ai/runs', authRequired, requireRole('admin', 'manager'), (req, res) => {
@@ -1024,4 +1183,9 @@ router.get('/platform/health/deep', authRequired, requireRole('admin', 'manager'
 module.exports = router;
 module.exports.evaluateRules = evaluateRules;
 module.exports.wfConfig = wfConfig;
+module.exports.AGENTS = AGENTS;
+module.exports.TOOLS = TOOLS;
+module.exports.computeAgentRun = computeAgentRun;
+module.exports.aiConfig = aiConfig;
+module.exports.INJECTION_RE = INJECTION_RE;
 

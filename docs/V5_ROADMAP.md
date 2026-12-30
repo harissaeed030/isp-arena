@@ -19,6 +19,7 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Approval-gated actions | IMPLEMENTED | `GET /ai/proposals`, approve/reject admin-only with **dual control** (proposer ≠ approver), 7-day TTL, audit entries; only `open_review_ticket` executes (internal ticket), everything else stays manual |
 | Prompt-injection defence | IMPLEMENTED | Refuses instruction-override patterns with `400 PROMPT_INJECTION`; no model calls leave the tenant |
 | Agent evaluation harness | IMPLEMENTED | `npm run eval:agents` (`server/eval/agent-eval.js`): 50 labelled checks over the live API — declared-tool allowlist, read-only output, approval-gated proposals, known data sources, no fabricated telemetry, injection/oversize refusal per agent, determinism, RBAC. Scores **contract compliance only**, not answer quality (no external model, no gold answers) |
+| Multi-agent orchestration | IMPLEMENTED | `POST /ai/orchestrations` supervises 2–6 agents: shared input, per-agent timeout, bounded retries, de-duplicated proposals with contributor attribution, deterministic coordination score, per-agent audit rows. Proposals only — `actionsExecuted: 0` |
 | Multi-model routing / provider abstraction | NOT IMPLEMENTED | No model provider is called today (deterministic tool summariser) |
 | Unrestricted autonomous execution | **REFUSED BY DESIGN** | Contradicts the safety baseline; V5 will not ship unrestricted agents |
 

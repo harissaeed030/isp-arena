@@ -233,6 +233,32 @@ challenges die), and writes an audit entry. Self-reset is refused with
 `403 MFA_SELF_RESET_FORBIDDEN` (use `/auth/mfa/disable`, which needs the password plus a code),
 unknown users are `404`, and accounts without MFA are `409 MFA_NOT_ENROLLED`.
 
+## Multi-agent orchestration
+
+`POST /ai/orchestrations` (admin, manager) runs several governed agents in one
+supervised pass. It adds coordination, never authority:
+
+| Field | Meaning |
+|---|---|
+| `agents[]` | one entry per agent: `status` (`ok`/`failed`), `attempts`, `durationMs`, `toolsUsed`, `findings`, `error`/`code` |
+| `proposals[]` | de-duplicated by action type; each carries `contributors[]`; all are `pending`, `requiresApproval: true`, `executed: false` |
+| `quality` | deterministic **coordination** score (`score`, `level`, `reasons`) — completion, findings and tool coverage, **not** answer correctness |
+| `governance` | `actionsExecuted: 0`, `promptStored: false`, `deduplicatedProposals` |
+
+Supervision rules: sequential execution (deterministic ordering), per-agent
+timeout (default 2000 ms, configurable via `settings.ai.orchestrationTimeoutMs`),
+bounded retries (default 1, `orchestrationMaxRetries`), a timeout is **not**
+retried, and one failing agent never blocks the others.
+
+Gates: kill switch / `settings.ai.enabled=false` → `403 AI_DISABLED`; the daily
+budget reserves one run per agent → `429 AI_BUDGET_EXCEEDED`; unknown agent →
+`400` with the allowlist; injection patterns → `400 PROMPT_INJECTION`.
+
+`GET /ai/orchestrations` lists recent runs (tenant-scoped, prompt hash truncated);
+`GET /ai/orchestrations/:id` returns one run with its proposal details; a
+cross-tenant id is `404`, identical to a missing one. Each agent execution also
+writes an `aiRuns` audit row linked by `orchestrationId`.
+
 ## Digital-twin recovery estimate
 
 `POST /twin/recovery/estimate` (admin, manager, technician) answers "if this target
