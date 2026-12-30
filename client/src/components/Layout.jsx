@@ -3,7 +3,7 @@ import { NavLink, useNavigate, Outlet, Link } from 'react-router-dom';
 import {
   LayoutDashboard, Users, Wifi, ReceiptText, LifeBuoy, Network, Wrench, BarChart3, Settings,
   LogOut, Bell, Menu, X, ShieldCheck, Gauge, UserCog, Boxes, TrendingUp, Wallet, Search,
-  ScrollText, Command, Building2, Layers, PlugZap, ShieldAlert, Sun, Moon, Zap, Sparkles,
+  ScrollText, Command, Building2, Layers, PlugZap, ShieldAlert, Sun, Moon, Zap, Sparkles, GitBranch,
 } from 'lucide-react';
 import { useTheme } from '../context/ThemeContext';
 import { hasPerm } from '../lib/perms';
@@ -25,6 +25,7 @@ const NAV = [
   { to: '/usage', label: 'Usage', icon: Gauge, roles: ['admin', 'manager'] },
   { to: '/reports', label: 'Reports', icon: BarChart3, roles: ['admin', 'manager'] },
   { to: '/insights', label: 'AI Insights', icon: Sparkles, roles: ['admin', 'manager'] },
+  { to: '/twin', label: 'Digital Twin', icon: GitBranch, roles: ['admin', 'manager', 'technician'] },
   { to: '/audit', label: 'Audit Trail', icon: ScrollText, roles: ['admin', 'manager'] },
   { to: '/tenants', label: 'Tenants & Branches', icon: Building2, roles: ['super_admin', 'admin', 'manager'], perm: 'tenants.view' },
   { to: '/ipam', label: 'IP Addresses', icon: Layers, roles: ['super_admin', 'admin', 'manager', 'technician'], perm: 'ipam.view' },

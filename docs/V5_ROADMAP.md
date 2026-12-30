@@ -5,6 +5,9 @@ The V5 brief describes 25 subsystems across ten stages. This repository now cont
 listed below with an honest status; nothing in this document claims a subsystem exists
 because a mockup or placeholder route exists.
 
+Status is summarised end-to-end (with test and CI evidence, confirmed bugs and blocked items) in
+[docs/V6_COMMAND_CENTER_REPORT.md](V6_COMMAND_CENTER_REPORT.md).
+
 Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests + docs),
 **PARTIAL**, **BLOCKED** (hardware, credentials, or an external dependency is required),
 **NOT IMPLEMENTED** (V5 scope, no code yet).
@@ -19,6 +22,7 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Approval-gated actions | IMPLEMENTED | `GET /ai/proposals`, approve/reject admin-only with **dual control** (proposer ≠ approver), 7-day TTL, audit entries; only `open_review_ticket` executes (internal ticket), everything else stays manual |
 | Prompt-injection defence | IMPLEMENTED | Refuses instruction-override patterns with `400 PROMPT_INJECTION`; no model calls leave the tenant |
 | Agent evaluation harness | IMPLEMENTED | `npm run eval:agents` (`server/eval/agent-eval.js`): 50 labelled checks over the live API — declared-tool allowlist, read-only output, approval-gated proposals, known data sources, no fabricated telemetry, injection/oversize refusal per agent, determinism, RBAC. Scores **contract compliance only**, not answer quality (no external model, no gold answers) |
+| Multi-agent orchestration | IMPLEMENTED | `POST /ai/orchestrations` supervises 2–6 agents: shared input, per-agent timeout, bounded retries, de-duplicated proposals with contributor attribution, deterministic coordination score, per-agent audit rows. Proposals only — `actionsExecuted: 0` |
 | Multi-model routing / provider abstraction | NOT IMPLEMENTED | No model provider is called today (deterministic tool summariser) |
 | Unrestricted autonomous execution | **REFUSED BY DESIGN** | Contradicts the safety baseline; V5 will not ship unrestricted agents |
 
@@ -31,6 +35,8 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Recovery estimation (`/twin/recovery/estimate`) | IMPLEMENTED | Deterministic, read-only estimator: repair duration from operator-supplied minutes per ONU and crew size, travel buffer, parts lead time, working-shift model, technician availability/workload from the real job board, sequential subscriber restoration batches, MRR-prorated revenue exposure, explicit `assumptions`, `confidence` (never above 0.85) and `limitations`. `/twin/simulate` still returns `recovery: null` |
 | Technician / repair-time modelling | IMPLEMENTED | Crew capped by the actual technician pool; per-technician open-job load; repair time is an operator input, not invented telemetry |
 | Recovery confidence indicators | IMPLEMENTED | Score built from mapping completeness, technician availability, supplied lead time, and an explicit "no live telemetry" penalty |
+| Provenance labelling | IMPLEMENTED | `/twin/*` responses carry `provenance` (`dataMode: simulated`, `liveTelemetry: false`, `executesCommands: false`, `recorded[]`, `notRecorded[]`, `note`) and simulations list `assumptions[]`; `/twin/simulate` + `/twin/recovery/estimate` are logged as `readOnly: true` events |
+| Twin console (UI) | IMPLEMENTED | `/twin` page: provenance banner, record flags, coverage stats, OLT failure simulation and recovery estimate with assumptions/limitations/confidence. SIMULATED banner is always visible |
 | Live telemetry ingestion | BLOCKED | Requires OLT/ONT polling; no hardware integration is faked |
 | Fibre/GIS geometry | NOT IMPLEMENTED | No coordinates or fibre runs in the schema |
 | What-if planner UI | NOT IMPLEMENTED | Needs a canvas; the API contract is ready |
@@ -48,7 +54,7 @@ Legend: **IMPLEMENTED** (backend + DB + permissions + tenant isolation + tests +
 | Event streaming / time series / warehouse | NOT IMPLEMENTED | No broker, consumer groups or columnar store; the log is polled, not streamed. `workflows` remains reserved |
 | Multi-region / cloud orchestration | BLOCKED | No infrastructure access; deployment stays single-host |
 | Marketplace + plugin signing | NOT IMPLEMENTED | Requires a trust root and supply-chain policy first |
-| OpenAPI document + contract tests | IMPLEMENTED | `GET /api/openapi.json`, `npm run openapi`; generated from the live router stack (177 operations), auth derived from middleware, contract tests prove no drift, labelled `x-schema-completeness: routes-only` |
+| OpenAPI document + contract tests | IMPLEMENTED | `GET /api/openapi.json`, `npm run openapi`; generated from the live router stack (196 operations across 154 paths), auth derived from middleware, contract tests prove no drift, labelled `x-schema-completeness: routes-only` |
 | Request/response schemas + SDKs | NOT IMPLEMENTED | The document currently describes paths, methods, tags, summaries and auth only; no body schemas, no generated clients |
 | MFA (TOTP) + backup codes | IMPLEMENTED | `/auth/mfa/setup|enable|verify|disable`; password alone yields no session; encrypted secrets, hashed single-use backup codes, challenge tokens bound to `tokenVersion`; Login + Security UI |
 | MFA enforcement policy | IMPLEMENTED | `GET/PUT /security/mfa-policy`; required roles are restricted to enrollment + read-only security views until enrolled, self-disable refused, `super_admin` break-glass, audited |

@@ -233,6 +233,32 @@ challenges die), and writes an audit entry. Self-reset is refused with
 `403 MFA_SELF_RESET_FORBIDDEN` (use `/auth/mfa/disable`, which needs the password plus a code),
 unknown users are `404`, and accounts without MFA are `409 MFA_NOT_ENROLLED`.
 
+## Multi-agent orchestration
+
+`POST /ai/orchestrations` (admin, manager) runs several governed agents in one
+supervised pass. It adds coordination, never authority:
+
+| Field | Meaning |
+|---|---|
+| `agents[]` | one entry per agent: `status` (`ok`/`failed`), `attempts`, `durationMs`, `toolsUsed`, `findings`, `error`/`code` |
+| `proposals[]` | de-duplicated by action type; each carries `contributors[]`; all are `pending`, `requiresApproval: true`, `executed: false` |
+| `quality` | deterministic **coordination** score (`score`, `level`, `reasons`) — completion, findings and tool coverage, **not** answer correctness |
+| `governance` | `actionsExecuted: 0`, `promptStored: false`, `deduplicatedProposals` |
+
+Supervision rules: sequential execution (deterministic ordering), per-agent
+timeout (default 2000 ms, configurable via `settings.ai.orchestrationTimeoutMs`),
+bounded retries (default 1, `orchestrationMaxRetries`), a timeout is **not**
+retried, and one failing agent never blocks the others.
+
+Gates: kill switch / `settings.ai.enabled=false` → `403 AI_DISABLED`; the daily
+budget reserves one run per agent → `429 AI_BUDGET_EXCEEDED`; unknown agent →
+`400` with the allowlist; injection patterns → `400 PROMPT_INJECTION`.
+
+`GET /ai/orchestrations` lists recent runs (tenant-scoped, prompt hash truncated);
+`GET /ai/orchestrations/:id` returns one run with its proposal details; a
+cross-tenant id is `404`, identical to a missing one. Each agent execution also
+writes an `aiRuns` audit row linked by `orchestrationId`.
+
 ## Digital-twin recovery estimate
 
 `POST /twin/recovery/estimate` (admin, manager, technician) answers "if this target
@@ -270,6 +296,29 @@ Every optional input above is validated (`400` with the offending field). Respon
 `node_failure` returns `mapped: false` with a reason: no subscriber→node dependency exists in
 the data model, so the estimator refuses to invent one. `POST /twin/simulate` keeps returning
 `recovery: null` (unchanged contract). Cross-tenant targets are `404`, identical to missing ones.
+
+## Twin provenance and the Twin console
+
+Every twin payload (`/twin/state`, `/twin/simulate`, `/twin/recovery/estimate`) carries a
+`provenance` block, so no client can present a model as telemetry:
+
+| Field | Value |
+|---|---|
+| `dataMode` | `simulated` |
+| `liveTelemetry` | `false` |
+| `executesCommands` | `false` |
+| `recorded[]` | what the model does know — rows operators entered |
+| `notRecorded[]` | what it cannot know — reachability, optical levels, traffic counters, splitter/feeder topology |
+| `note` | plain-language statement that no command is sent to any device and no record changes |
+
+The shipped console (`/twin`, admin/manager/technician) renders that block as an amber banner before
+any number, shows OLT rows with an explicit “marked live / not polled” record flag, and repeats
+`assumptions[]` and `limitations[]` next to each simulation and estimate. Technicians can read the
+twin and estimate recovery but cannot run failure simulations.
+
+Read-only POSTs are still audited: `/twin/simulate` and `/twin/recovery/estimate` write an event-log
+row with `type: twin.simulate` / `twin.estimate` and `readOnly: true`. Nothing in the log implies a
+business record changed.
 
 ## OpenAPI document
 

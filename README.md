@@ -165,7 +165,16 @@ The login screen has one-click chips for each demo role.
 npm test
 ```
 
-Uses Node's built-in test runner (**307 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**54 tests**).
+Uses Node's built-in test runner (**320 tests**) against the real Express app on an ephemeral port, including a 23-test security regression suite (two-tenant IDOR, mass assignment, JWT forgery, payment tampering), a migration/backup drill on disposable copies, cookie sessions/CSRF + strict Origin, inter-process database locking, CSP headers, XSS payloads, payment idempotency, DB corruption handling, migration checksums, distributed rate limits, tenant-staff/audit isolation, a real SMTP conversation against an in-process sink, Twilio/WhatsApp adapters tested against local HTTP mocks, automation dry runs, grace periods and payment-triggered reconnection. On the client, Vitest + Testing Library cover permissions, navigation gating, the UI kit, login, customers, the automation console, the integrations page, AI insights and XSS escaping (**58 tests**).
+
+Agents can run as a supervised team: `POST /ai/orchestrations` executes several governed agents in
+one pass with per-agent timeouts, bounded retries and de-duplicated, approval-gated proposals, and
+returns a deterministic coordination score plus one audit row per agent. It coordinates; it never
+gains authority.
+
+The Digital Twin console (`/twin`) leads with a SIMULATED banner and provenance lists before any
+figure, so nobody mistakes a model for telemetry; it pairs failure impact with recovery estimates,
+assumptions and confidence.
 
 The digital twin can estimate recovery, not just impact: `POST /twin/recovery/estimate` is a
 read-only, deterministic calculator over the recorded topology — repair duration from
@@ -321,6 +330,7 @@ node server/cli.js preflight   # production readiness (secrets, build, demo pass
 | [Authentication](docs/AUTHENTICATION.md) | cookie sessions, CSRF, revocation, reset flow |
 | [Enterprise expansion](docs/ENTERPRISE.md) | feature status across KYC, billing, SLA, AI, HR, OLT |
 | [V5 roadmap](docs/V5_ROADMAP.md) | planet-scale AI platform: what ships today, what is blocked, what is next |
+| [V6 Command Center Report](docs/V6_COMMAND_CENTER_REPORT.md) | evidence-based status: scorecard, bugs + root causes, security/DB findings, test + CI results, PR ledger, blockers |
 | [Readiness Report](docs/READINESS.md) | PASS/BLOCKED status of every module, CI evidence, known limitations |
 
 ## ⚠️ Integration status
